@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Запись не найдена — У Шаха{% endblock %}
+{% block body %}
+<div class="mx-auto w-full max-w-md px-4 py-16">
+  <div class="card p-6 text-center">
+    <div class="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-rose-500/30 bg-rose-500/10 text-xl font-black text-rose-400">?</div>
+    <h1 class="mt-4 text-lg font-bold">Запись не найдена</h1>
+    <p class="mt-1 text-sm text-neutral-400">Ссылка недействительна или запись была удалена.</p>
+    <a href="/widget" class="btn-amber mt-5 inline-flex">Записаться заново</a>
+  </div>
+</div>
+{% endblock %}

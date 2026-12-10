@@ -1,0 +1,423 @@
+{% extends "base.html" %}
+{% block title %}Онлайн-запись — У Шаха{% endblock %}
+{% block body %}
+<div class="min-h-screen" x-data="widget({{ preselect or 'null' }})">
+  <div class="mx-auto w-full max-w-md px-4 pb-32 pt-6">
+
+    <!-- Шапка -->
+    <header class="flex items-center justify-between">
+      <div>
+        <h1 class="text-2xl font-black tracking-tight">У Шаха</h1>
+        <p class="mt-0.5 text-xs text-neutral-400">Мужская парикмахерская · Москва</p>
+      </div>
+      <div class="flex h-11 w-11 items-center justify-center rounded-2xl border border-amber-500/30 bg-amber-500/10 text-lg font-black text-amber-400">Ш</div>
+    </header>
+
+    <!-- Индикатор шагов -->
+    <ol class="mt-6 flex items-center gap-3 text-[11px] font-medium" x-show="step <= 3">
+      <template x-for="(label, i) in ['Услуги', 'Дата и время', 'Контакты']" :key="i">
+        <li class="flex items-center gap-1.5">
+          <span class="flex h-6 w-6 items-center justify-center rounded-full border text-[11px] font-bold"
+                :class="step > i + 1 ? 'border-amber-500 bg-amber-500 text-neutral-950' : (step === i + 1 ? 'border-amber-500 text-amber-400' : 'border-neutral-700 text-neutral-500')"
+                x-text="i + 1"></span>
+          <span :class="step === i + 1 ? 'text-neutral-100' : 'text-neutral-500'" x-text="label"></span>
+        </li>
+      </template>
+    </ol>
+
+    <!-- Ошибка -->
+    <div x-show="error" x-cloak class="mt-4 flex items-start justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-sm text-rose-200">
+      <span x-text="error"></span>
+      <button type="button" class="shrink-0 font-semibold text-rose-300 hover:text-rose-200" @click="error = ''">OK</button>
+    </div>
+
+    <!-- ШАГ 1: услуги -->
+    <section x-show="step === 1" class="mt-4">
+      <h2 class="text-lg font-bold">Услуги</h2>
+      <p class="mt-0.5 text-xs text-neutral-500">Можно выбрать несколько — время и стоимость сложатся</p>
+      <div class="mt-3 space-y-2">
+        <template x-for="s in services" :key="s.id">
+          <button type="button" @click="toggle(s)"
+                  class="flex w-full items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-left transition-colors"
+                  :class="selected[s.id] ? 'border-amber-500 bg-amber-500/10' : 'border-neutral-800 bg-neutral-900 hover:border-neutral-600'">
+            <span>
+              <span class="block text-sm font-semibold" x-text="s.name"></span>
+              <span class="mt-0.5 block text-xs text-neutral-400" x-text="fmtDur(s.duration_min)"></span>
+            </span>
+            <span class="flex shrink-0 items-center gap-2">
+              <span class="text-sm font-bold text-amber-400" x-text="fmtRub(s.price)"></span>
+              <span class="flex h-5 w-5 items-center justify-center rounded-md border"
+                    :class="selected[s.id] ? 'border-amber-500 bg-amber-500 text-neutral-950' : 'border-neutral-700'">
+                <svg x-show="selected[s.id]" class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3">
+                  <path d="M5 13l4 4L19 7" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </span>
+            </span>
+          </button>
+        </template>
+      </div>
+    </section>
+
+    <!-- ШАГ 2: дата и время -->
+    <section x-show="step === 2" x-cloak class="mt-4">
+      <div class="flex items-center justify-between">
+        <h2 class="text-lg font-bold">Дата и время</h2>
+        <button type="button" class="text-xs text-neutral-400 underline hover:text-amber-400" @click="step = 1">изменить услуги</button>
+      </div>
+      <p class="mt-1 text-xs text-neutral-400">
+        <span x-text="selectedNames"></span> ·
+        <span class="font-semibold text-amber-400" x-text="fmtDur(totalDuration) + ' — ' + fmtRub(totalPrice)"></span>
+      </p>
+
+      <!-- даты -->
+      <div class="-mx-4 mt-3 flex gap-2 overflow-x-auto px-4 pb-1">
+        <template x-for="d in dates" :key="d.iso">
+          <button type="button" @click="pickDate(d.iso)"
+                  class="min-w-[64px] shrink-0 rounded-2xl border px-3 py-2 text-center transition-colors"
+                  :class="date === d.iso ? 'border-amber-500 bg-amber-500/10' : 'border-neutral-800 bg-neutral-900'">
+            <span class="block text-[10px] uppercase tracking-wide"
+                  :class="date === d.iso ? 'text-amber-400' : 'text-neutral-500'" x-text="d.label"></span>
+            <span class="block text-lg font-bold leading-tight" x-text="d.day"></span>
+            <span class="block text-[10px] text-neutral-400" x-text="d.month"></span>
+          </button>
+        </template>
+      </div>
+
+      <!-- слоты -->
+      <div class="mt-4" x-show="!loadingSlots && slots.length > 0">
+        <div class="grid grid-cols-3 gap-2">
+          <template x-for="slot in slots" :key="slot">
+            <button type="button" @click="time = slot"
+                    class="rounded-xl border py-2.5 text-sm font-semibold transition-colors"
+                    :class="time === slot ? 'border-amber-500 bg-amber-500 text-neutral-950' : 'border-neutral-800 bg-neutral-900 hover:border-neutral-600'"
+                    x-text="slot"></button>
+          </template>
+        </div>
+      </div>
+      <div x-show="!loadingSlots && slots.length === 0" x-cloak class="mt-4 rounded-2xl border border-dashed border-neutral-800 p-6 text-center text-sm text-neutral-400">
+        На эту дату свободных слотов нет. Выберите другой день.
+      </div>
+      <div x-show="loadingSlots" x-cloak class="mt-4 text-center text-sm text-neutral-400">Загружаем свободное время…</div>
+    </section>
+
+    <!-- ШАГ 3: контакты -->
+    <section x-show="step === 3" x-cloak class="mt-4">
+      <h2 class="text-lg font-bold">Ваши данные</h2>
+      <div class="mt-3 space-y-1.5 rounded-2xl border border-neutral-800 bg-neutral-900 p-4 text-sm">
+        <div class="flex justify-between gap-3">
+          <span class="text-neutral-400">Дата</span>
+          <span class="text-right font-semibold" x-text="dateLabel"></span>
+        </div>
+        <div class="flex justify-between gap-3">
+          <span class="text-neutral-400">Время</span>
+          <span class="font-semibold" x-text="time + ' – ' + endTime"></span>
+        </div>
+        <div class="flex justify-between gap-3">
+          <span class="shrink-0 text-neutral-400">Услуги</span>
+          <span class="text-right font-semibold" x-text="selectedNames"></span>
+        </div>
+        <div class="flex justify-between gap-3 border-t border-neutral-800 pt-2">
+          <span class="text-neutral-400">Итого</span>
+          <span class="font-bold text-amber-400" x-text="fmtDur(totalDuration) + ' · ' + fmtRub(totalPrice)"></span>
+        </div>
+      </div>
+
+      <label class="mt-4 block text-sm">
+        Имя
+        <input class="inp" x-model="name" placeholder="Как к вам обращаться" maxlength="120">
+      </label>
+      <label class="mt-3 block text-sm">
+        Телефон
+        <input class="inp" inputmode="tel" placeholder="+7 (___) ___-__-__" @input="onPhoneInput($event)">
+      </label>
+      <label class="mt-3 flex items-start gap-2 text-xs leading-relaxed text-neutral-300">
+        <input type="checkbox" x-model="consent" class="mt-0.5 h-4 w-4 accent-amber-500">
+        <span>Согласен на обработку персональных данных: имя, телефон и детали записи используются только для записи и подтверждения визита.</span>
+      </label>
+    </section>
+
+    <!-- ШАГ 4: подтверждение -->
+    <section x-show="step === 4" x-cloak class="mt-4">
+      <div class="rounded-2xl border p-4"
+           :class="booking && booking.status === 'cancelled' ? 'border-rose-500/40 bg-rose-500/10' : 'border-emerald-500/40 bg-emerald-500/10'">
+        <div class="text-lg font-bold"
+             :class="booking && booking.status === 'cancelled' ? 'text-rose-300' : 'text-emerald-300'"
+             x-text="booking && booking.status === 'cancelled' ? 'Запись отменена' : 'Вы записаны!'"></div>
+        <p class="mt-1 text-xs text-neutral-400" x-show="booking && booking.status !== 'cancelled'">Ждём вас в кресле. Если планы изменятся — отмените запись по ссылке ниже.</p>
+      </div>
+
+      <div class="card mt-4 p-4 text-sm" x-show="booking">
+        <div class="flex justify-between gap-3">
+          <span class="text-neutral-400">Дата</span>
+          <span class="text-right font-semibold" x-text="booking ? booking.date_ru + ', ' + booking.weekday : ''"></span>
+        </div>
+        <div class="mt-1 flex justify-between gap-3">
+          <span class="text-neutral-400">Время</span>
+          <span class="font-semibold" x-text="booking ? booking.start + ' – ' + booking.end : ''"></span>
+        </div>
+        <div class="mt-1 flex justify-between gap-3">
+          <span class="shrink-0 text-neutral-400">Услуги</span>
+          <span class="text-right font-semibold" x-text="booking ? booking.services.join(', ') : ''"></span>
+        </div>
+        <div class="mt-1 flex justify-between gap-3">
+          <span class="text-neutral-400">Имя</span>
+          <span class="font-semibold" x-text="booking ? booking.client_name : ''"></span>
+        </div>
+        <div class="mt-2 flex justify-between gap-3 border-t border-neutral-800 pt-2">
+          <span class="text-neutral-400">Итого</span>
+          <span class="font-bold text-amber-400" x-text="booking ? fmtRub(booking.price_total) : ''"></span>
+        </div>
+      </div>
+
+      <p class="mt-3 break-all text-xs text-neutral-400" x-show="booking && booking.status !== 'cancelled'">
+        Ссылка на запись:
+        <a class="text-amber-400 underline" :href="bookingUrl" x-text="bookingUrl"></a>
+      </p>
+
+      <div class="mt-4 space-y-2">
+        <button type="button" class="btn-rose w-full" x-show="booking && booking.status !== 'cancelled'" @click="cancelBooking">Отменить запись</button>
+        <button type="button" class="btn w-full" @click="restart">Записаться ещё раз</button>
+      </div>
+    </section>
+
+    <p class="mt-10 text-center text-[11px] text-neutral-600">Москва · ежедневно 11:00–20:30 · оплата на месте</p>
+  </div>
+
+  <!-- Нижняя панель -->
+  <div class="fixed inset-x-0 bottom-0 border-t border-neutral-800 bg-neutral-950/95 backdrop-blur" x-show="step <= 3">
+    <div class="mx-auto flex max-w-md items-center justify-between gap-3 px-4 py-3">
+      <div class="text-xs">
+        <div class="text-neutral-400" x-text="footerLabel"></div>
+        <div class="text-sm font-bold text-amber-400" x-text="fmtRub(totalPrice)"></div>
+      </div>
+      <div class="flex gap-2">
+        <button type="button" class="btn" x-show="step > 1" @click="back()">Назад</button>
+        <button type="button" class="btn-amber" x-show="step === 1" :disabled="selectedIds.length === 0" @click="step = 2">Далее</button>
+        <button type="button" class="btn-amber" x-show="step === 2" :disabled="!time" @click="step = 3">Далее</button>
+        <button type="button" class="btn-amber" x-show="step === 3" :disabled="submitting || !consent" @click="submit()"
+                x-text="submitting ? 'Отправляем…' : 'Записаться'"></button>
+      </div>
+    </div>
+  </div>
+  </div>
+</div>
+
+<script>
+function widget(preselect) {
+  return {
+    step: 1,
+    services: [],
+    selected: {},
+    dates: [],
+    date: '',
+    slots: [],
+    loadingSlots: false,
+    time: '',
+    name: '',
+    phone: '',
+    consent: false,
+    submitting: false,
+    booking: null,
+    bookingUrl: '',
+    error: '',
+
+    async init() {
+      try {
+        const r = await fetch('/api/services');
+        const d = await r.json();
+        this.services = d.services;
+        this.buildDates(d.today, d.horizon_days || 14);
+        if (preselect) {
+          this.services.forEach(s => { if (s.id === Number(preselect)) this.selected[s.id] = true; });
+        }
+      } catch (e) {
+        this.error = 'Не удалось загрузить список услуг. Обновите страницу.';
+      }
+    },
+
+    buildDates(todayIso, horizon) {
+      const WD = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'];
+      const MN = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
+      const base = new Date(todayIso + 'T12:00:00');
+      const list = [];
+      for (let i = 0; i < horizon; i++) {
+        const dt = new Date(base);
+        dt.setDate(base.getDate() + i);
+        const iso = dt.getFullYear() + '-' +
+          String(dt.getMonth() + 1).padStart(2, '0') + '-' +
+          String(dt.getDate()).padStart(2, '0');
+        list.push({
+          iso: iso,
+          weekday: WD[dt.getDay()],
+          day: dt.getDate(),
+          month: MN[dt.getMonth()],
+          label: i === 0 ? 'сегодня' : (i === 1 ? 'завтра' : WD[dt.getDay()]),
+        });
+      }
+      this.dates = list;
+      this.date = '';
+    },
+
+    toggle(s) {
+      if (this.selected[s.id]) { delete this.selected[s.id]; } else { this.selected[s.id] = true; }
+    },
+
+    get selectedIds() {
+      return Object.keys(this.selected).map(Number).sort((a, b) => a - b);
+    },
+    get totalDuration() {
+      return this.services.filter(s => this.selected[s.id]).reduce((a, s) => a + s.duration_min, 0);
+    },
+    get totalPrice() {
+      return this.services.filter(s => this.selected[s.id]).reduce((a, s) => a + s.price, 0);
+    },
+    get selectedNames() {
+      return this.services.filter(s => this.selected[s.id]).map(s => s.name).join(', ');
+    },
+    get footerLabel() {
+      const n = this.selectedIds.length;
+      if (this.step === 1) return n ? ('Выбрано услуг: ' + n + ' · ' + this.fmtDur(this.totalDuration)) : 'Выберите услуги';
+      return this.fmtDur(this.totalDuration) + (this.time ? ' · ' + this.time : '');
+    },
+    get endTime() {
+      if (!this.time) return '';
+      const parts = this.time.split(':');
+      const t = Number(parts[0]) * 60 + Number(parts[1]) + this.totalDuration;
+      return String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0');
+    },
+    get dateLabel() {
+      const d = this.dates.find(x => x.iso === this.date);
+      return d ? (d.label + ', ' + d.day + ' ' + d.month) : this.date;
+    },
+
+    async pickDate(iso) {
+      this.date = iso;
+      this.time = '';
+      await this.loadSlots();
+    },
+
+    async loadSlots() {
+      if (!this.date) return;
+      this.loadingSlots = true;
+      this.slots = [];
+      try {
+        const r = await fetch('/api/slots?date=' + this.date + '&service_ids=' + this.selectedIds.join(','));
+        const d = await r.json();
+        this.slots = d.slots || [];
+      } catch (e) {
+        this.error = 'Не удалось загрузить свободное время. Попробуйте ещё раз.';
+      } finally {
+        this.loadingSlots = false;
+      }
+    },
+
+    back() {
+      if (this.step === 3) { this.step = 2; }
+      else if (this.step === 2) { this.step = 1; }
+    },
+
+    digits(v) { return (v || '').replace(/\D/g, ''); },
+
+    formatPhone(raw) {
+      let d = this.digits(raw);
+      if (!d) return '';
+      if (d[0] === '8') d = '7' + d.slice(1);
+      if (d[0] !== '7') d = '7' + d;
+      d = d.slice(0, 11);
+      if (d.length === 1) return '+7';
+      let out = '+7 (' + d.slice(1, 4);
+      if (d.length === 4) out += ')';
+      if (d.length >= 5) out += ') ' + d.slice(4, 7);
+      if (d.length >= 8) out += '-' + d.slice(7, 9);
+      if (d.length >= 10) out += '-' + d.slice(9, 11);
+      return out;
+    },
+
+    onPhoneInput(e) {
+      this.phone = this.formatPhone(e.target.value);
+      e.target.value = this.phone;
+    },
+
+    fmtRub(v) { return (v || 0).toLocaleString('ru-RU') + ' ₽'; },
+    fmtDur(m) {
+      m = m || 0;
+      const h = Math.floor(m / 60), mm = m % 60;
+      if (h && mm) return h + ' ч ' + mm + ' мин';
+      if (h) return h + ' ч';
+      return mm + ' мин';
+    },
+
+    async submit() {
+      this.error = '';
+      if (!this.name.trim() || this.name.trim().length < 2) { this.error = 'Укажите имя'; return; }
+      if (this.digits(this.phone).length !== 11) { this.error = 'Укажите телефон полностью: +7 XXX XXX-XX-XX'; return; }
+      if (!this.consent) { this.error = 'Необходимо согласие на обработку персональных данных'; return; }
+      if (!this.time) { this.step = 2; this.error = 'Выберите время'; return; }
+
+      this.submitting = true;
+      try {
+        const r = await fetch('/api/bookings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            service_ids: this.selectedIds,
+            date: this.date,
+            time: this.time,
+            name: this.name.trim(),
+            phone: this.phone,
+            consent: true,
+          }),
+        });
+        const d = await r.json();
+        if (!r.ok) {
+          this.error = (d && d.detail) || 'Не удалось создать запись';
+          if (r.status === 409) {
+            this.step = 2;
+            this.time = '';
+            this.loadSlots();
+          }
+          return;
+        }
+        this.booking = d.booking;
+        this.bookingUrl = location.origin + '/booking/' + d.token;
+        this.step = 4;
+      } catch (e) {
+        this.error = 'Ошибка сети. Проверьте соединение и попробуйте ещё раз.';
+      } finally {
+        this.submitting = false;
+      }
+    },
+
+    async cancelBooking() {
+      if (!this.booking || !confirm('Отменить запись?')) return;
+      try {
+        const r = await fetch('/api/bookings/' + this.booking.token + '/cancel', { method: 'POST' });
+        if (r.ok) {
+          const d = await r.json();
+          this.booking = d.booking || this.booking;
+          this.booking.status = 'cancelled';
+        } else {
+          this.error = 'Не удалось отменить запись. Откройте страницу записи по ссылке.';
+        }
+      } catch (e) {
+        this.error = 'Ошибка сети при отмене записи.';
+      }
+    },
+
+    restart() {
+      this.step = 1;
+      this.selected = {};
+      this.date = '';
+      this.time = '';
+      this.slots = [];
+      this.name = '';
+      this.phone = '';
+      this.consent = false;
+      this.booking = null;
+      this.bookingUrl = '';
+      this.error = '';
+    },
+  };
+}
+</script>
+{% endblock %}

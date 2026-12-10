@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""Смоук-тесты CRM «У Шаха»: запускать при поднятом сервере.
+
+BASE_URL=http://127.0.0.1:8000 ADMIN_PASSWORD=test-pass-123 python scripts/smoke_test.py
+"""
+import os
+import re
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+
+import httpx
+
+BASE = os.getenv("BASE_URL", "http://127.0.0.1:8000")
+PW = os.getenv("ADMIN_PASSWORD", "test-pass-123")
+MSK = timezone(timedelta(hours=3))
+
+PASS = 0
+FAIL = 0
+FAILURES = []
+
+
+def check(name, cond, extra=""):
+    global PASS, FAIL
+    if cond:
+        PASS += 1
+        print(f"  ok  {name}")
+    else:
+        FAIL += 1
+        FAILURES.append(f"{name} {extra}")
+        print(f" FAIL {name} {extra}")
+
+
+def msk_now():
+    return datetime.now(MSK)
+
+
+def dstr(d):
+    return d.isoformat()
+
+
+def parse_mm(s):
+    h, m = s.split(":")
+    return int(h) * 60 + int(m)
+
+
+def main():
+    c = httpx.Client(base_url=BASE, timeout=20)
+
+    # ---------- 1. Страницы ----------
+    r = c.get("/")
+    check("GET / 200", r.status_code == 200)
+    check("GET / содержит бренд", "У Шаха" in r.text)
+    check("GET / разрешает iframe (CSP)", "frame-ancestors" in r.headers.get("content-security-policy", ""))
+    check("GET / без X-Frame-Options", "x-frame-options" not in {k.lower() for k in r.headers})
+    r = c.get("/widget?service_id=2")
+    check("GET /widget?service_id=2 200", r.status_code == 200)
+
+    r = c.get("/api/services", headers={"Origin": "https://example.com"})
+    check("CORS: access-control-allow-origin *", r.headers.get("access-control-allow-origin") == "*")
+    r = c.options(
+        "/api/bookings",
+        headers={"Origin": "https://example.com", "Access-Control-Request-Method": "POST"},
+    )
+    check("CORS preflight 200", r.status_code == 200)
+
+    # ---------- 2. Услуги (сид) ----------
+    r = c.get("/api/services")
+    check("/api/services 200", r.status_code == 200)
+    data = r.json()
+    svc = {s["id"]: s for s in data["services"]}
+    check("10 услуг в сиде", len(data["services"]) == 10, f"got {len(data['services'])}")
+    expected = {
+        1: ("Мужская стрижка", 30, 1000),
+        2: ("Стрижка под одну насадку", 15, 500),
+        3: ("Моделирование бороды", 30, 800),
+        4: ("Опасное бритьё", 30, 900),
+        5: ("Бритьё шейвером", 15, 700),
+        6: ("Детская стрижка (до 10 лет включительно)", 30, 800),
+        7: ("Тонировка бороды (American Crew)", 15, 700),
+        8: ("Тонировка головы (American Crew)", 15, 1100),
+        9: ("Черная маска (American Crew)", 15, 700),
+        10: ("Восковая эпиляция", 5, 400),
+    }
+    for sid, (name, dur, price) in expected.items():
+        s = svc.get(sid)
+        check(
+            f"услуга #{sid}: {name}",
+            bool(s) and s["name"] == name and s["duration_min"] == dur and s["price"] == price,
+            f"got {s}",
+        )
+
+    # ---------- 3. Слоты: завтра ----------
+    tm = dstr(msk_now().date() + timedelta(days=1))
+    r = c.get("/api/slots", params={"date": tm, "service_ids": "1"})
+    d = r.json()
+    check("слоты 30 мин: первый 11:00", d["slots"] and d["slots"][0] == "11:00", str(d["slots"][:2]))
+    check("слоты 30 мин: последний 20:00", d["slots"] and d["slots"][-1] == "20:00", str(d["slots"][-2:]))
+    check("слоты 30 мин: количество 19", len(d["slots"]) == 19, f"got {len(d['slots'])}")
+    check("слоты 30 мин: шаг 30", all(parse_mm(x) % 30 == 0 for x in d["slots"]))
+
+    r = c.get("/api/slots", params={"date": tm, "service_ids": "1,3"})
+    d = r.json()
+    check("слоты 60 мин: последний 19:30", d["slots"] and d["slots"][-1] == "19:30")
+    check("слоты 60 мин: длительность 60", d["duration_min"] == 60)
+    check("слоты 60 мин: сумма 1800", d["price_total"] == 1800)
+
+    # ---------- 4. Слоты: сегодня (правило +30 минут) ----------
+    now = msk_now()
+    today = dstr(now.date())
+    now_min = now.hour * 60 + now.minute
+    r = c.get("/api/slots", params={"date": today, "service_ids": "1"})
+    d = r.json()
+    check(
+        "сегодня: все слоты не раньше чем сейчас+30",
+        all(parse_mm(s) >= now_min + 29 for s in d["slots"]),
+        f"now_min={now_min}, slots={d['slots'][:3]}",
+    )
+    check(
+        "сегодня: в рабочем окне",
+        all(660 <= parse_mm(s) and parse_mm(s) + 30 <= 1230 for s in d["slots"]),
+    )
+
+    # ---------- 5. Создание записи ----------
+    payload = {
+        "service_ids": [1],
+        "date": tm,
+        "time": "12:00",
+        "name": "Иван Тестов",
+        "phone": "+7 (999) 123-45-67",
+        "consent": True,
+    }
+    r = c.post("/api/bookings", json=payload)
+    check("создание записи 200", r.status_code == 200, r.text[:200])
+    body = r.json()
+    token = body.get("token", "")
+    b = body.get("booking", {})
+    check("токен выдан", bool(token))
+    check("время записи 12:00-12:30", b.get("start") == "12:00" and b.get("end") == "12:30")
+    check("цена записи 1000", b.get("price_total") == 1000)
+    check("услуга в снимке", b.get("services") == ["Мужская стрижка"])
+
+    r = c.get("/api/slots", params={"date": tm, "service_ids": "1"})
+    d = r.json()
+    check("слот 12:00 занят", "12:00" not in d["slots"])
+    check("слот 11:30 свободен (вплотную)", "11:30" in d["slots"])
+    check("слот 12:30 свободен", "12:30" in d["slots"])
+
+    check("двойное бронирование 409", c.post("/api/bookings", json=payload).status_code == 409)
+
+    check("без согласия 400", c.post("/api/bookings", json=dict(payload, time="13:00", consent=False)).status_code == 400)
+    check("плохой телефон 400", c.post("/api/bookings", json=dict(payload, time="13:00", phone="12345")).status_code == 400)
+    check("короткое имя 400", c.post("/api/bookings", json=dict(payload, time="13:00", name="А")).status_code == 400)
+    check("прошлая дата 400", c.post("/api/bookings", json=dict(payload, time="13:00", date="2020-01-01")).status_code == 400)
+    check("вне сетки 400", c.post("/api/bookings", json=dict(payload, time="13:15")).status_code == 400)
+
+    # параллельные запросы на один слот
+    def try_book(_i):
+        try:
+            rr = httpx.post(f"{BASE}/api/bookings", json=dict(payload, time="14:00"), timeout=20)
+            return rr.status_code
+        except Exception:
+            return 0
+
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        codes = list(ex.map(try_book, range(6)))
+    check("параллельная запись: ровно одна 200", codes.count(200) == 1, f"codes={codes}")
+
+    # отмена по токену
+    r = c.post(f"/api/bookings/{token}/cancel")
+    check("отмена 200", r.status_code == 200)
+    r = c.post(f"/api/bookings/{token}/cancel")
+    check("повторная отмена 200 (idempotent)", r.status_code == 200)
+    r = c.get("/api/slots", params={"date": tm, "service_ids": "1"})
+    check("слот 12:00 снова свободен", "12:00" in r.json()["slots"])
+
+    r = c.get(f"/booking/{token}")
+    check("GET /booking/{token} 200", r.status_code == 200)
+    check("страница записи: имя и телефон", "Иван Тестов" in r.text and "999" in r.text)
+    check("несуществующий токен 404", c.get("/booking/nosuchtoken123").status_code == 404)
+
+    # ---------- 6. Админка ----------
+    r = c.get("/admin")
+    check("GET /admin — форма входа", r.status_code == 200 and "Пароль" in r.text)
+    check("без логина /admin/day редирект", c.get("/admin/day", follow_redirects=False).status_code == 303)
+    check("неверный пароль 401", c.post("/admin/login", data={"password": "wrong"}, follow_redirects=False).status_code == 401)
+    r = c.post("/admin/login", data={"password": PW}, follow_redirects=False)
+    check("верный пароль 303", r.status_code == 303)
+
+    day2 = dstr(msk_now().date() + timedelta(days=2))
+    day3 = dstr(msk_now().date() + timedelta(days=3))
+    day4 = dstr(msk_now().date() + timedelta(days=4))
+
+    r = c.get("/admin/day", params={"date": day2})
+    check("GET /admin/day 200", r.status_code == 200 and "Расписание" in r.text)
+
+    r = c.post(
+        "/admin/bookings/add",
+        data={
+            "date": day2,
+            "time": "15:00",
+            "name": "Тестовый Клиент",
+            "phone": "+7 (911) 000-11-22",
+            "service_ids": ["1", "3"],
+        },
+        follow_redirects=False,
+    )
+    check("ручное добавление 303", r.status_code == 303, r.text[:200])
+    r = c.get("/admin/day", params={"date": day2})
+    check("запись в расписании", "Тестовый Клиент" in r.text)
+    check("услуги записи видны", "Моделирование бороды" in r.text)
+    m = re.search(r"/admin/bookings/(\d+)/status", r.text)
+    check("id записи найден", bool(m))
+    bid = int(m.group(1)) if m else 0
+
+    r = c.post(
+        "/admin/bookings/add",
+        data={"date": day2, "time": "15:00", "name": "Конфликт", "service_ids": ["1"]},
+        follow_redirects=False,
+    )
+    check("конфликт ручного добавления отклонён", r.status_code == 303 and "msg=" in r.headers.get("location", ""))
+    r = c.get("/admin/day", params={"date": day2})
+    check("конфликтная запись не создана", "Конфликт" not in r.text)
+
+    r = c.post(f"/admin/bookings/{bid}/status", data={"status": "no_show", "date": day2}, follow_redirects=False)
+    check("смена статуса 303", r.status_code == 303)
+    r = c.get("/admin/day", params={"date": day2})
+    check("статус 'Не явился' отображён", "Не явился" in r.text)
+
+    c.post(f"/admin/bookings/{bid}/note", data={"note": "Постоянный клиент", "date": day2})
+    r = c.get("/admin/day", params={"date": day2})
+    check("заметка сохранена", "Постоянный клиент" in r.text)
+
+    r = c.post("/admin/timeoff/add", data={"date": day3, "whole_day": "1"}, follow_redirects=False)
+    check("блокировка целого дня 303", r.status_code == 303)
+    d = c.get("/api/slots", params={"date": day3, "service_ids": "1"}).json()
+    check("в заблокированный день слотов нет", d["slots"] == [], str(d["slots"][:3]))
+
+    c.post("/admin/timeoff/add", data={"date": day4, "start": "11:00", "end": "15:00"})
+    d = c.get("/api/slots", params={"date": day4, "service_ids": "1"}).json()
+    expect = [f"{t // 60:02d}:{t % 60:02d}" for t in range(660, 1201, 30) if t >= 900]
+    check("блокировка интервала: слоты с 15:00", d["slots"] == expect, f"got {d['slots'][:3]}...")
+
+    r = c.post(
+        "/admin/services/add",
+        data={"name": "Тест-услуга", "duration_min": "15", "price": "100"},
+        follow_redirects=False,
+    )
+    check("добавление услуги 303", r.status_code == 303)
+    d = c.get("/api/services").json()
+    ts = [s for s in d["services"] if s["name"] == "Тест-услуга"]
+    check("новая услуга в API", len(ts) == 1)
+    if ts:
+        sid = ts[0]["id"]
+        c.post(
+            f"/admin/services/{sid}/edit",
+            data={"name": "Тест-услуга 2", "duration_min": "20", "price": "150", "active": "1"},
+        )
+        d = c.get("/api/services").json()
+        t2 = [s for s in d["services"] if s["id"] == sid][0]
+        check(
+            "услуга отредактирована",
+            t2["name"] == "Тест-услуга 2" and t2["price"] == 150 and t2["duration_min"] == 20,
+        )
+        c.post(f"/admin/services/{sid}/edit", data={"name": "Тест-услуга 2", "duration_min": "20", "price": "150"})
+        d = c.get("/api/services").json()
+        check("неактивная услуга скрыта из API", all(s["id"] != sid for s in d["services"]))
+
+    # админка без куки
+    anon = httpx.Client(base_url=BASE)
+    r = anon.post(
+        "/admin/bookings/add",
+        data={"date": day2, "time": "16:00", "name": "Кто-то", "service_ids": ["1"]},
+        follow_redirects=False,
+    )
+    check("без куки POST отклонён", r.status_code == 303)
+    check("без куки услуги недоступны", anon.get("/admin/services", follow_redirects=False).status_code == 303)
+
+    print()
+    print(f"Итого: PASS={PASS} FAIL={FAIL}")
+    if FAILURES:
+        print("Проваленные проверки:")
+        for f in FAILURES:
+            print(" -", f)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

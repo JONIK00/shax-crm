@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}Админ — услуги · У Шаха{% endblock %}
+{% block body %}
+<div class="mx-auto max-w-4xl px-4 py-6">
+  {% include "_admin_nav.html" %}
+
+  {% if msg %}
+  <div class="mt-4 rounded-xl border border-sky-500/40 bg-sky-500/10 px-4 py-2 text-sm text-sky-200">{{ msg }}</div>
+  {% endif %}
+
+  <h1 class="mt-6 text-xl font-bold">Услуги и цены</h1>
+  <p class="mt-1 text-xs text-neutral-400">
+    Изменения сразу применяются к новым записям. Уже созданные записи сохраняют снимок услуг на момент записи.
+    Снятие галочки «активна» скрывает услугу из виджета, не удаляя её.
+  </p>
+
+  <div class="mt-4 space-y-2">
+    {% for s in services %}
+    <form method="post" action="/admin/services/{{ s.id }}/edit"
+          class="card grid gap-2 p-3 sm:grid-cols-[1fr_7rem_8rem_auto] sm:items-end">
+      <label class="text-xs text-neutral-400">Название
+        <input name="name" value="{{ s.name }}" required maxlength="200" class="inp">
+      </label>
+      <label class="text-xs text-neutral-400">Длит., мин
+        <input type="number" name="duration_min" value="{{ s.duration_min }}" required min="5" max="240" step="5" class="inp">
+      </label>
+      <label class="text-xs text-neutral-400">Цена, ₽
+        <input type="number" name="price" value="{{ s.price }}" required min="0" step="50" class="inp">
+      </label>
+      <div class="flex items-center gap-3 pb-1">
+        <label class="flex items-center gap-1.5 text-xs text-neutral-300">
+          <input type="checkbox" name="active" value="1" {% if s.active %}checked{% endif %} class="accent-amber-500">
+          активна
+        </label>
+        <button class="btn">Сохранить</button>
+      </div>
+    </form>
+    {% endfor %}
+  </div>
+
+  <details class="card mt-4 p-4">
+    <summary class="cursor-pointer font-semibold">Добавить услугу</summary>
+    <form method="post" action="/admin/services/add" class="mt-4 grid gap-2 sm:grid-cols-[1fr_7rem_8rem_auto] sm:items-end">
+      <label class="text-xs text-neutral-400">Название
+        <input name="name" required maxlength="200" class="inp" placeholder="Например: Комплекс (стрижка + борода)">
+      </label>
+      <label class="text-xs text-neutral-400">Длит., мин
+        <input type="number" name="duration_min" required min="5" max="240" step="5" value="30" class="inp">
+      </label>
+      <label class="text-xs text-neutral-400">Цена, ₽
+        <input type="number" name="price" required min="0" step="50" value="1000" class="inp">
+      </label>
+      <button class="btn-amber">Добавить</button>
+    </form>
+  </details>
+</div>
+{% endblock %}

@@ -1,0 +1,10 @@
+.git
+.venv
+data
+data_test
+__pycache__
+*.py[cod]
+.env
+*.db
+*.db-wal
+*.db-shm

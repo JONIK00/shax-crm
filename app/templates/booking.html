@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% block title %}Ваша запись — У Шаха{% endblock %}
+{% block body %}
+<div class="mx-auto w-full max-w-md px-4 py-8">
+  <header class="flex items-center justify-between">
+    <div>
+      <h1 class="text-2xl font-black tracking-tight">У Шаха</h1>
+      <p class="mt-0.5 text-xs text-neutral-400">Мужская парикмахерская · Москва</p>
+    </div>
+    <div class="flex h-11 w-11 items-center justify-center rounded-2xl border border-amber-500/30 bg-amber-500/10 text-lg font-black text-amber-400">Ш</div>
+  </header>
+
+  <div class="card mt-6 p-5">
+    <div class="flex items-center justify-between">
+      <h2 class="text-lg font-bold">Ваша запись</h2>
+      <span class="badge badge-{{ b.status }}">{{ b.status_label }}</span>
+    </div>
+
+    {% if b.status == 'cancelled' %}
+    <div class="mt-3 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-sm text-rose-200">
+      Запись отменена. Будем рады видеть вас снова!
+    </div>
+    {% elif b.status == 'came' %}
+    <div class="mt-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-200">
+      Услуга оказана. Спасибо, что были у нас!
+    </div>
+    {% elif b.status == 'no_show' %}
+    <div class="mt-3 rounded-xl border border-orange-500/40 bg-orange-500/10 px-3 py-2 text-sm text-orange-200">
+      Запись не состоялась — вы не пришли. Запишитесь на новое время.
+    </div>
+    {% else %}
+    <p class="mt-2 text-sm text-neutral-400">Ждём вас в назначенное время. Если планы изменятся — отмените запись.</p>
+    {% endif %}
+
+    <div class="mt-4 space-y-1.5 text-sm">
+      <div class="flex justify-between gap-3">
+        <span class="text-neutral-400">Дата</span>
+        <span class="text-right font-semibold">{{ b.date_ru }}, {{ b.weekday }}</span>
+      </div>
+      <div class="flex justify-between gap-3">
+        <span class="text-neutral-400">Время</span>
+        <span class="font-semibold">{{ b.start }} – {{ b.end }}</span>
+      </div>
+      <div class="flex justify-between gap-3">
+        <span class="shrink-0 text-neutral-400">Услуги</span>
+        <span class="text-right font-semibold">{{ b.services | join(', ') }}</span>
+      </div>
+      <div class="flex justify-between gap-3">
+        <span class="text-neutral-400">Имя</span>
+        <span class="font-semibold">{{ b.client_name }}</span>
+      </div>
+      {% if b.phone_fmt %}
+      <div class="flex justify-between gap-3">
+        <span class="text-neutral-400">Телефон</span>
+        <span class="font-semibold">{{ b.phone_fmt }}</span>
+      </div>
+      {% endif %}
+      <div class="flex justify-between gap-3 border-t border-neutral-800 pt-2">
+        <span class="text-neutral-400">Итого</span>
+        <span class="font-bold text-amber-400">{{ b.price_total | rub }}</span>
+      </div>
+    </div>
+
+    {% if b.status == 'confirmed' %}
+    <div class="mt-5" x-data>
+      <button type="button" class="btn-rose w-full"
+              @click="if (confirm('Отменить запись?')) fetch('/api/bookings/{{ b.token }}/cancel', { method: 'POST' }).then(r => { if (r.ok) location.reload(); })">
+        Отменить запись
+      </button>
+    </div>
+    {% endif %}
+
+    <a href="/widget" class="btn mt-2 w-full">Записаться снова</a>
+  </div>
+
+  <p class="mt-6 text-center text-[11px] text-neutral-600">Москва · ежедневно 11:00–20:30</p>
+</div>
+{% endblock %}

@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="ru" class="h-full">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}У Шаха{% endblock %}</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%23f59e0b'/%3E%3Ctext x='32' y='43' font-size='34' text-anchor='middle' fill='%230a0a0a' font-family='Arial' font-weight='bold'%3E%D0%A8%3C/text%3E%3C/svg%3E">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
+  <style>
+    [x-cloak] { display: none !important; }
+    html { color-scheme: dark; }
+  </style>
+  <style type="text/tailwindcss">
+    .inp { @apply mt-1 w-full rounded-xl border border-neutral-800 bg-neutral-950 px-3 py-2 text-sm text-neutral-100 outline-none placeholder:text-neutral-600 focus:border-amber-500/60; }
+    .btn { @apply inline-flex items-center justify-center rounded-xl border border-neutral-800 bg-neutral-900 px-4 py-2 text-sm font-medium text-neutral-100 transition-colors hover:border-neutral-600; }
+    .btn-amber { @apply inline-flex items-center justify-center rounded-xl bg-amber-500 px-4 py-2 text-sm font-semibold text-neutral-950 transition-colors hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-40; }
+    .btn-rose { @apply inline-flex items-center justify-center rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-2 text-sm font-semibold text-rose-300 transition-colors hover:border-rose-400; }
+    .card { @apply rounded-2xl border border-neutral-800 bg-neutral-900; }
+    .badge { @apply rounded-full border px-2 py-0.5 text-xs font-medium; }
+    .badge-confirmed { @apply border-sky-500/40 bg-sky-500/10 text-sky-300; }
+    .badge-came { @apply border-emerald-500/40 bg-emerald-500/10 text-emerald-300; }
+    .badge-cancelled { @apply border-rose-500/40 bg-rose-500/10 text-rose-300; }
+    .badge-no_show { @apply border-orange-500/40 bg-orange-500/10 text-orange-300; }
+    .chip { @apply rounded-lg border border-neutral-700 px-3 py-1.5 text-xs font-medium text-neutral-200 transition-colors hover:border-neutral-500; }
+    .chip-emerald { @apply rounded-lg border border-emerald-500/40 px-3 py-1.5 text-xs font-medium text-emerald-300 transition-colors hover:border-emerald-400; }
+    .chip-rose { @apply rounded-lg border border-rose-500/40 px-3 py-1.5 text-xs font-medium text-rose-300 transition-colors hover:border-rose-400; }
+    .chip-orange { @apply rounded-lg border border-orange-500/40 px-3 py-1.5 text-xs font-medium text-orange-300 transition-colors hover:border-orange-400; }
+    .chip-sky { @apply rounded-lg border border-sky-500/40 px-3 py-1.5 text-xs font-medium text-sky-300 transition-colors hover:border-sky-400; }
+  </style>
+</head>
+<body class="h-full bg-neutral-950 text-neutral-100 antialiased">
+{% block body %}{% endblock %}
+</body>
+</html>

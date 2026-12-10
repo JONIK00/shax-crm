@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Админ — вход · У Шаха{% endblock %}
+{% block body %}
+<div class="flex min-h-screen items-center justify-center px-4">
+  <form method="post" action="/admin/login" class="w-full max-w-sm">
+    <div class="card p-6">
+      <div class="flex items-center gap-3">
+        <div class="flex h-11 w-11 items-center justify-center rounded-2xl border border-amber-500/30 bg-amber-500/10 text-lg font-black text-amber-400">Ш</div>
+        <div>
+          <div class="text-lg font-black tracking-tight">У Шаха · CRM</div>
+          <div class="text-xs text-neutral-400">Панель администратора</div>
+        </div>
+      </div>
+
+      {% if configured %}
+      <label class="mt-6 block text-sm">
+        Пароль
+        <input type="password" name="password" required autofocus class="inp" placeholder="Введите пароль">
+      </label>
+      {% if error %}
+      <p class="mt-2 text-sm text-rose-300">{{ error }}</p>
+      {% endif %}
+      <button type="submit" class="btn-amber mt-4 w-full">Войти</button>
+      {% else %}
+      <p class="mt-4 rounded-xl border border-orange-500/40 bg-orange-500/10 px-3 py-2 text-sm text-orange-200">
+        Переменная окружения ADMIN_PASSWORD не задана. Запустите приложение с паролем, например:
+        <code class="mt-1 block break-all text-xs text-orange-100">ADMIN_PASSWORD=секрет uvicorn app.main:app</code>
+      </p>
+      {% endif %}
+    </div>
+  </form>
+</div>
+{% endblock %}
