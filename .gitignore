@@ -8,3 +8,5 @@ data_test/
 *.db-wal
 *.db-shm
 .DS_Store
+.zcode-site/
+.zcode-site.json
