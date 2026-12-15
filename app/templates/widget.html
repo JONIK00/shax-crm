@@ -128,7 +128,7 @@
       </label>
       <label class="mt-3 block text-sm">
         Телефон
-        <input class="inp" inputmode="tel" placeholder="+7 (___) ___-__-__" @input="onPhoneInput($event)">
+        <input class="inp" inputmode="tel" placeholder="+7 (___) ___-__-__" @input="onPhoneInput($event)" @keydown="onPhoneKeydown($event)">
       </label>
       <label class="mt-3 flex items-start gap-2 text-xs leading-relaxed text-neutral-300">
         <input type="checkbox" x-model="consent" class="mt-0.5 h-4 w-4 accent-amber-500">
@@ -333,9 +333,100 @@ function widget(preselect) {
       return out;
     },
 
+    // Индекс n-й цифры в отформатированном номере (или конец строки, если цифр меньше)
+    phoneDigitPos(formatted, n) {
+      let seen = 0;
+      for (let i = 0; i < formatted.length; i++) {
+        if (/\d/.test(formatted[i])) {
+          seen++;
+          if (seen === n) return i;
+        }
+      }
+      return formatted.length;
+    },
+
+    // Позиция курсора сразу после n-й цифры; при skipSeparators —
+    // дополнительно перескакиваем скобки/тире до следующей цифры или конца
+    phoneCursorAfterDigits(formatted, n, skipSeparators) {
+      let seen = 0, i = 0;
+      for (; i < formatted.length; i++) {
+        if (/\d/.test(formatted[i])) {
+          seen++;
+          if (seen === n) { i++; break; }
+        }
+      }
+      if (seen < n) return formatted.length;
+      if (skipSeparators) {
+        while (i < formatted.length && !/\d/.test(formatted[i])) i++;
+      }
+      return i;
+    },
+
     onPhoneInput(e) {
-      this.phone = this.formatPhone(e.target.value);
-      e.target.value = this.phone;
+      const el = e.target;
+      const raw = el.value;
+      const pos = el.selectionStart === null ? raw.length : el.selectionStart;
+      const digitsBefore = raw.slice(0, pos).replace(/\D/g, '').length;
+      let formatted = this.formatPhone(raw);
+
+      // Мобильные браузеры (keydown там ненадёжен): если Backspace удалил скобку,
+      // которую маска тут же вернула на место — удаляем последнюю цифру вместо скобки
+      if (
+        e.inputType === 'deleteContentBackward' && raw &&
+        formatted.length === raw.length + 1 && formatted.startsWith(raw) &&
+        !/\d/.test(formatted.slice(-1))
+      ) {
+        const d = this.digits(raw);
+        formatted = d.length > 1 ? this.formatPhone(d.slice(0, -1)) : '';
+      }
+
+      this.phone = formatted;
+      el.value = formatted;
+
+      // Курсор — после цифр, соответствующих цифрам до курсора в введённой строке.
+      // Если маска сама добавила «7» (ввели номер без кода страны) — учитываем её.
+      const dRawCnt = raw.replace(/\D/g, '').length;
+      const dFmtCnt = formatted.replace(/\D/g, '').length;
+      let k = digitsBefore + (dFmtCnt - dRawCnt);
+      if (k < 0) k = 0;
+      // Пропускаем разделители, если вводили/удаляли в конце строки
+      // или курсор стоял сразу после разделителя
+      const atEnd = pos >= raw.length;
+      const prevIsDigit = pos > 0 && /\d/.test(raw[pos - 1]);
+      const cursor = this.phoneCursorAfterDigits(formatted, k, atEnd || !prevIsDigit);
+      el.setSelectionRange(cursor, cursor);
+    },
+
+    onPhoneKeydown(e) {
+      if (e.key !== 'Backspace' && e.key !== 'Delete') return;
+      const el = e.target;
+      const start = el.selectionStart, end = el.selectionEnd;
+      if (start === null || start !== end) return; // выделение — штатно, @input переформатирует
+      const val = el.value;
+      const idx = e.key === 'Backspace' ? start - 1 : start; // символ под курсором
+      if (idx < 0 || idx >= val.length) return;
+      if (/\d/.test(val[idx])) return; // удаляется цифра — штатно через @input
+
+      // Курсор упёрся в скобку/тире/пробел: маска вернула бы разделитель на место,
+      // и Backspace «умирал» бы. Поэтому удаляем ближайшую цифру:
+      // слева для Backspace, справа для Delete.
+      e.preventDefault();
+      let d = -1;
+      if (e.key === 'Backspace') {
+        for (let i = idx; i >= 0; i--) { if (/\d/.test(val[i])) { d = i; break; } }
+        if (d === -1) { el.setSelectionRange(idx, idx); return; } // слева только «+7 (» — сдвигаем курсор
+      } else {
+        for (let i = idx; i < val.length; i++) { if (/\d/.test(val[i])) { d = i; break; } }
+        if (d === -1) { el.setSelectionRange(idx + 1, idx + 1); return; } // справа цифр нет — перескакиваем разделитель
+      }
+      const raw = val.slice(0, d) + val.slice(d + 1);
+      const formatted = this.formatPhone(raw);
+      if (formatted === val) { el.setSelectionRange(idx, idx); return; } // удалять нечего (например, код страны 7)
+      this.phone = formatted;
+      el.value = formatted;
+      const kept = val.slice(0, d).replace(/\D/g, '').length; // цифры левее удалённой
+      const cursor = this.phoneDigitPos(formatted, kept + 1);
+      el.setSelectionRange(cursor, cursor);
     },
 
     fmtRub(v) { return (v || 0).toLocaleString('ru-RU') + ' ₽'; },
