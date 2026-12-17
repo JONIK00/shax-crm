@@ -338,6 +338,25 @@ bash scripts/server_setup.sh
 Скрипт можно запускать повторно: существующие `.env`, `docker-compose.override.yml`
 и `Caddyfile` не перезаписываются. Ручной вариант (для понимания, что внутри) — ниже.
 
+### Слабый VPS без Docker (RuVDS «Старт» 0,5 ГБ RAM и подобные)
+
+Для самых дешёвых серверов (0,5 ГБ RAM / HDD / 10 ГБ диска — например,
+RuVDS «VPS Старт» ~149 ₽/мес) есть нативный режим без Docker: Python-окружение
++ systemd + Caddy. Приложение занимает ~90-120 МБ памяти, диск — ~120 МБ
+плюс система. Запуск — одна команда, всё то же самое (домен sslip.io,
+пароли, бэкапы в `./data`):
+
+```bash
+sudo bash scripts/server_setup_native.sh
+# свои варианты — как у Docker-версии:
+#   sudo bash scripts/server_setup_native.sh 'МойПароль'
+#   sudo bash scripts/server_setup_native.sh '' shah.вашдомен.ru
+```
+
+Обновление версии: `git pull && sudo bash scripts/server_setup_native.sh`
+(скрипт перезапустит сервис; данные в `./data` не трогаются).
+Статус и логи: `systemctl status shax-crm`, `journalctl -u shax-crm -f`.
+
 1. Настройте DNS: `A`-запись `shah.вашдомен.ru` → IP сервера.
 2. На сервере:
 
