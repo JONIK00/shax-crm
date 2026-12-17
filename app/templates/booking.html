@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Ваша запись — У Шаха{% endblock %}
+{% block pwa %}<link rel="manifest" href="/manifest.webmanifest">{% endblock %}
 {% block body %}
 <div class="mx-auto w-full max-w-md px-4 py-8">
   <header class="flex items-center justify-between">
@@ -7,7 +8,7 @@
       <h1 class="text-2xl font-black tracking-tight">У Шаха</h1>
       <p class="mt-0.5 text-xs text-neutral-400">Мужская парикмахерская · Москва</p>
     </div>
-    <div class="flex h-11 w-11 items-center justify-center rounded-2xl border border-amber-500/30 bg-amber-500/10 text-lg font-black text-amber-400">Ш</div>
+    <img src="/logo.svg" class="h-11 w-11" alt="Логотип «У Шаха»">
   </header>
 
   <div class="card mt-6 p-5">

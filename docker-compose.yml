@@ -1,0 +1,43 @@
+# Docker Compose для CRM «У Шаха».
+#
+# Совместим с Timeweb Cloud App Platform (пресет «Docker Compose»):
+#   - не использует директивы из запрещённого списка (в том числе volumes);
+#   - хост-порт 8000 (порты 80/443 на платформе зарезервированы);
+#   - значения переменных подставляются из панели хостинга («Переменные»).
+#
+# ВАЖНО про App Platform: файловая система контейнера пересоздаётся при каждом
+# деплое, поэтому SQLite-база в /data ТАМ НЕ СОХРАНЯЕТСЯ. Для продакшена
+# с сохранением данных используйте обычный сервер (VPS) — см. TUTORIAL.md,
+# раздел «Продакшен: VPS + HTTPS за 15 минут»: там создаётся локальный
+# docker-compose.override.yml, монтирующий ./data:/data.
+#
+# Локальный запуск / VPS: переменные читаются из файла .env рядом с этим файлом
+# (docker compose подставляет их автоматически).
+version: "3.9"
+
+services:
+  web:
+    build: .
+    container_name: shax-crm
+    ports:
+      - "8000:8000"
+    environment:
+      # Обязательные — задайте в панели хостинга («Переменные»)
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      SECRET_KEY: ${SECRET_KEY:-}
+      # Необязательные — удобнее задать после запуска в админке,
+      # страница «Уведомления» (значения из БД приоритетнее переменных)
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      TELEGRAM_WEBHOOK_SECRET: ${TELEGRAM_WEBHOOK_SECRET:-}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+      VAPID_SUBJECT: ${VAPID_SUBJECT:-}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s

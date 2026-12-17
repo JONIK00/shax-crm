@@ -1,0 +1,186 @@
+{% extends "base.html" %}
+{% block title %}Админ — уведомления · У Шаха{% endblock %}
+{% block pwa %}<link rel="manifest" href="/manifest-admin.webmanifest">{% endblock %}
+{% block body %}
+<div class="mx-auto max-w-2xl px-4 py-6">
+  {% include "_admin_nav.html" %}
+
+  {% if msg %}
+  <div class="mt-4 rounded-xl border border-sky-500/40 bg-sky-500/10 px-4 py-2 text-sm text-sky-200">{{ msg }}</div>
+  {% endif %}
+
+  <div class="mt-6" x-data="notifAdmin()">
+    <h1 class="text-xl font-black tracking-tight">Уведомления</h1>
+    <p class="mt-1 text-xs text-neutral-400">
+      Куда приходят уведомления: мастеру — в Telegram и в установленное приложение (push),
+      клиентам — в Telegram и в их приложения.
+    </p>
+
+    <!-- Telegram -->
+    <div class="card mt-4 p-4">
+      <div class="flex items-center justify-between">
+        <h2 class="text-sm font-bold">Telegram-бот</h2>
+        {% if settings.TELEGRAM_BOT_TOKEN.set %}
+        <span class="badge badge-confirmed">подключён{% if bot_username %} · @{{ bot_username }}{% endif %}</span>
+        {% else %}
+        <span class="badge badge-cancelled">не настроен</span>
+        {% endif %}
+      </div>
+
+      <form method="post" action="/admin/notifications/save" class="mt-3 space-y-3">
+        <label class="block text-sm">
+          Токен бота (@BotFather → /newbot)
+          <input class="inp" name="bot_token" type="password" autocomplete="off"
+                 placeholder="{{ 'задан — введите новый, чтобы заменить' if settings.TELEGRAM_BOT_TOKEN.set else '123456:ABC-DEF...' }}">
+        </label>
+        <label class="block text-sm">
+          ID чата мастера (@userinfobot)
+          <input class="inp" name="chat_id" inputmode="numeric"
+                 placeholder="{{ settings.TELEGRAM_CHAT_ID.masked if settings.TELEGRAM_CHAT_ID.set else '123456789' }}">
+        </label>
+        <label class="block text-sm">
+          Публичный адрес сайта (https://…)
+          <input class="inp" name="base_url" placeholder="{{ base_url or 'https://ваш-домен.ru' }}">
+        </label>
+        <button type="submit" class="btn-amber w-full">Сохранить</button>
+      </form>
+
+      <div class="mt-3 space-y-1 text-xs text-neutral-400">
+        <p>Пустое поле = остаётся прежнее значение (или из файла .env).</p>
+        {% if settings.TELEGRAM_BOT_TOKEN.set %}
+        <p>Секрет вебхука (для scripts/setup_bot.py):
+          <code class="break-all rounded bg-neutral-800 px-1.5 py-0.5 text-neutral-200">{{ webhook_secret }}</code>
+        </p>
+        {% endif %}
+      </div>
+    </div>
+
+    <!-- Web Push -->
+    <div class="card mt-4 p-4">
+      <div class="flex items-center justify-between">
+        <h2 class="text-sm font-bold">Push-уведомления в приложении</h2>
+        {% if push_enabled %}
+        <span class="badge badge-confirmed">включены</span>
+        {% else %}
+        <span class="badge badge-cancelled">VAPID-ключи не заданы</span>
+        {% endif %}
+      </div>
+
+      {% if not push_enabled %}
+      <form method="post" action="/admin/notifications/vapid" class="mt-3">
+        <button type="submit" class="btn w-full">Сгенерировать ключи и включить push</button>
+      </form>
+      <p class="mt-2 text-xs text-neutral-500">
+        Ключи хранятся в базе. Альтернатива — задать их в .env (python scripts/gen_vapid.py).
+      </p>
+      {% else %}
+      <div class="mt-3 grid grid-cols-2 gap-2 text-center text-xs">
+        <div class="rounded-xl border border-neutral-800 p-3">
+          <div class="text-lg font-black text-amber-400" x-text="adminCount !== null ? adminCount : '{{ admin_subs }}'"></div>
+          устройств мастера
+        </div>
+        <div class="rounded-xl border border-neutral-800 p-3">
+          <div class="text-lg font-black text-amber-400">{{ client_subs }}</div>
+          подписок клиентов
+        </div>
+      </div>
+
+      <button type="button" class="btn-amber mt-3 w-full" :disabled="busy" @click="enable()"
+              x-text="busy ? 'Включаем…' : label()"></button>
+
+      <div x-show="state === 'ios-not-installed'" x-cloak
+           class="mt-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-200">
+        На iPhone push работает только в приложении на экране «Домой»:
+        <ol class="mt-1 list-decimal space-y-0.5 pl-4">
+          <li>Откройте эту страницу в Safari</li>
+          <li>«Поделиться» → «На экран „Домой“»</li>
+          <li>Запустите приложение с экрана «Домой», войдите и нажмите кнопку включения уведомлений</li>
+        </ol>
+      </div>
+      <div x-show="message" x-cloak
+           class="mt-3 rounded-xl border px-3 py-2 text-xs"
+           :class="state === 'granted' ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200' : 'border-rose-500/40 bg-rose-500/10 text-rose-200'"
+           x-text="message"></div>
+
+      <button type="button" class="btn mt-2 w-full" :disabled="testing || state !== 'granted'" @click="test()"
+              x-text="testing ? 'Отправляем…' : 'Отправить тестовое уведомление'"></button>
+      <p class="mt-2 text-xs text-neutral-500">Тест приходит на все устройства мастера. Требуется iOS 16.4+ / Android / компьютер.</p>
+      {% endif %}
+    </div>
+
+    <!-- Карта уведомлений -->
+    <div class="card mt-4 p-4 text-xs">
+      <h2 class="text-sm font-bold">Что и куда приходит</h2>
+      <table class="mt-2 w-full border-collapse text-left">
+        <thead>
+          <tr class="text-neutral-500">
+            <th class="py-1 pr-2 font-medium">Событие</th>
+            <th class="py-1 pr-2 font-medium">Мастеру</th>
+            <th class="py-1 font-medium">Клиенту</th>
+          </tr>
+        </thead>
+        <tbody class="align-top">
+          <tr class="border-t border-neutral-800"><td class="py-1.5 pr-2">Новая запись</td><td class="py-1.5 pr-2">Telegram + push</td><td class="py-1.5">Telegram (если из Mini App) + push (если включил)</td></tr>
+          <tr class="border-t border-neutral-800"><td class="py-1.5 pr-2">Отмена</td><td class="py-1.5 pr-2">Telegram + push</td><td class="py-1.5">Telegram + push</td></tr>
+          <tr class="border-t border-neutral-800"><td class="py-1.5 pr-2">За 2 часа до визита</td><td class="py-1.5 pr-2">Telegram + push</td><td class="py-1.5">Telegram + push</td></tr>
+          <tr class="border-t border-neutral-800"><td class="py-1.5 pr-2">Сводка дня (10:00 МСК)</td><td class="py-1.5 pr-2">Telegram + push</td><td class="py-1.5">—</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<script>
+function notifAdmin() {
+  return {
+    state: '',
+    message: '',
+    busy: false,
+    testing: false,
+    adminCount: null,
+
+    label() {
+      if (this.state === 'granted') return 'Уведомления включены';
+      if (this.state === 'denied') return 'Разрешение запрещено — включите в настройках браузера';
+      return 'Включить уведомления на этом устройстве';
+    },
+
+    async enable() {
+      if (!window.shaxPush || this.busy) return;
+      this.busy = true;
+      this.message = '';
+      try {
+        const res = await window.shaxPush.subscribe('admin');
+        this.state = res.ok ? 'granted' : res.reason;
+        this.message = res.ok ? 'Готово! Уведомления о записях будут приходить на это устройство.' : (res.message || '');
+        if (res.ok) this.adminCount = (this.adminCount === null ? {{ admin_subs }} : this.adminCount) + 1;
+      } catch (e) {
+        this.state = 'error';
+        this.message = 'Ошибка: ' + e;
+      } finally {
+        this.busy = false;
+      }
+    },
+
+    async test() {
+      this.testing = true;
+      this.message = '';
+      try {
+        const r = await fetch('/api/push/test', { method: 'POST' });
+        const d = await r.json();
+        if (r.ok && d.sent > 0) {
+          this.state = 'granted';
+          this.message = 'Отправлено на устройств: ' + d.sent + '. Не пришло? Проверьте настройки уведомлений в системе.';
+        } else {
+          this.message = (d && d.detail) || 'Не доставлено ни на одно устройство.';
+        }
+      } catch (e) {
+        this.message = 'Ошибка сети: ' + e;
+      } finally {
+        this.testing = false;
+      }
+    },
+  };
+}
+</script>
+{% endblock %}

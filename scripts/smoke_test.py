@@ -276,6 +276,98 @@ def main():
     check("без куки POST отклонён", r.status_code == 303)
     check("без куки услуги недоступны", anon.get("/admin/services", follow_redirects=False).status_code == 303)
 
+    # ---------- 7. PWA: манифесты, service worker, иконки ----------
+    r = c.get("/manifest.webmanifest")
+    check("манифест 200", r.status_code == 200)
+    check("манифест content-type", "manifest+json" in r.headers.get("content-type", ""))
+    m = r.json()
+    check("манифест: имя и standalone", m.get("name") == "У Шаха — онлайн-запись" and m.get("display") == "standalone")
+    check("манифест: 4 иконки", len(m.get("icons", [])) == 4)
+    check("манифест: start_url /widget", m.get("start_url") == "/widget")
+
+    r = c.get("/manifest-admin.webmanifest")
+    check("админ-манифест 200", r.status_code == 200 and "CRM" in r.json().get("name", ""))
+    check("админ-манифест start_url /admin/day", r.json().get("start_url") == "/admin/day")
+
+    r = c.get("/sw.js")
+    check("sw.js 200 + JS", r.status_code == 200 and "javascript" in r.headers.get("content-type", ""))
+    check("sw.js: обработчик push", 'addEventListener("push"' in r.text or "addEventListener('push'" in r.text)
+    check("sw.js: клик по уведомлению", "notificationclick" in r.text)
+
+    r = c.get("/icons/icon-192.png")
+    check("иконка 192 200 + PNG", r.status_code == 200 and r.content[:8] == b"\x89PNG\r\n\x1a\n")
+    check("иконка maskable 512 200", c.get("/icons/icon-maskable-512.png").status_code == 200)
+    check("apple-touch-icon 200", c.get("/apple-touch-icon.png").status_code == 200)
+    r = c.get("/icons/nope.png")
+    check("несуществующая иконка 404", r.status_code == 404)
+
+    r = c.get("/widget")
+    check("виджет: ссылка на манифест", 'href="/manifest.webmanifest"' in r.text)
+    check("виджет: apple-мета для iPhone", 'apple-mobile-web-app-capable' in r.text)
+    check("виджет: telegram-web-app.js", "telegram-web-app.js" in r.text)
+    check("виджет: viewport-fit=cover", "viewport-fit=cover" in r.text)
+    r = anon.get("/admin/notifications", follow_redirects=False)
+    check("админ-уведомления без входа 303", r.status_code == 303)
+    r = c.get("/admin/notifications")
+    check("админ-уведомления с входом 200", r.status_code == 200 and "Уведомления" in r.text)
+
+    # ---------- 8. Web Push: конфиг, подписка, тест ----------
+    r = c.get("/api/push/config")
+    check("push config 200", r.status_code == 200)
+    pc = r.json()
+    if pc.get("enabled"):
+        check("push включен, ключ не пуст", bool(pc.get("public_key")))
+        fake_sub = {
+            "endpoint": "https://example.com/push/fake-sub-1",
+            "keys": {"p256dh": "BNotARealKeyButLongEnoughToPassValidationChecks1234", "auth": "AuthKey123456"},
+        }
+        r = c.post("/api/push/subscribe", json={"subscription": fake_sub, "kind": "client", "booking_token": "xyz"})
+        check("подписка клиента 200", r.status_code == 200, r.text[:150])
+        r = anon.post("/api/push/subscribe", json={"subscription": fake_sub, "kind": "admin"})
+        check("подписка admin без входа 403", r.status_code == 403)
+        r = c.post("/api/push/subscribe", json={"subscription": fake_sub, "kind": "admin"})
+        check("подписка admin с входом 200", r.status_code == 200)
+        r = c.post("/api/push/subscribe", json={"subscription": {"endpoint": "http://insecure", "keys": {}}, "kind": "client"})
+        check("плохая подписка 400", r.status_code == 400)
+        r = c.post("/api/push/test")
+        check("тест push не падает", r.status_code == 200 and "sent" in r.json())
+        r = c.post("/api/push/unsubscribe", json={"endpoint": fake_sub["endpoint"]})
+        check("отписка 200", r.status_code == 200)
+    else:
+        check("push отключен без ключей — подписка 503", c.post(
+            "/api/push/subscribe",
+            json={"subscription": {"endpoint": "https://x/y", "keys": {"p256dh": "a", "auth": "b"}}, "kind": "client"},
+        ).status_code == 503)
+        r = c.post("/api/push/test")
+        check("тест push без ключей 503", r.status_code == 503)
+
+    # ---------- 9. Telegram: сессия, вебхук, запись с initData ----------
+    r = c.post("/api/telegram/session", json={"init_data": "hash=abc&user=%7B%22id%22%3A1%7D"})
+    check("сессия: 503 без бота либо 401 с плохим hash", r.status_code in (503, 401), f"got {r.status_code}")
+
+    r = c.post("/api/telegram/webhook", json={"message": {"text": "/start", "chat": {"id": 1}}})
+    check("вебхук без секрета 403", r.status_code == 403)
+    r = c.post(
+        "/api/telegram/webhook",
+        headers={"X-Telegram-Bot-Api-Secret-Token": "wrong-secret"},
+        json={"message": {"text": "/start", "chat": {"id": 1}}},
+    )
+    check("вебхук с чужим секретом 403", r.status_code == 403)
+
+    # запись с битовым initData не должна ломать создание
+    r = c.post(
+        "/api/bookings",
+        json=dict(payload, time="17:00", tg_init_data="user%3D%7B%22id%22%3A42%7D&hash=deadbeef&auth_date=9999999999"),
+    )
+    check("запись с неверным initData всё равно 200", r.status_code == 200, r.text[:150])
+    if r.status_code == 200:
+        check("запись без привязки TG", r.json()["booking"]["telegram_linked"] is False)
+
+    # /api/services отдаёт мета (push/бот)
+    r = c.get("/api/services")
+    meta = r.json().get("meta", {})
+    check("мета услуг: push присутствует", "enabled" in meta.get("push", {}))
+
     print()
     print(f"Итого: PASS={PASS} FAIL={FAIL}")
     if FAILURES:

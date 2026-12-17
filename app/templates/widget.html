@@ -1,6 +1,8 @@
 {% extends "base.html" %}
 {% block title %}Онлайн-запись — У Шаха{% endblock %}
+{% block pwa %}<link rel="manifest" href="/manifest.webmanifest">{% endblock %}
 {% block body %}
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
 <div class="min-h-screen" x-data="widget({{ preselect or 'null' }})">
   <div class="mx-auto w-full max-w-md px-4 pb-32 pt-6">
 
@@ -10,7 +12,7 @@
         <h1 class="text-2xl font-black tracking-tight">У Шаха</h1>
         <p class="mt-0.5 text-xs text-neutral-400">Мужская парикмахерская · Москва</p>
       </div>
-      <div class="flex h-11 w-11 items-center justify-center rounded-2xl border border-amber-500/30 bg-amber-500/10 text-lg font-black text-amber-400">Ш</div>
+      <img src="/logo.svg" class="h-11 w-11" alt="Логотип «У Шаха»">
     </header>
 
     <!-- Индикатор шагов -->
@@ -24,6 +26,24 @@
         </li>
       </template>
     </ol>
+
+    <!-- Мои записи (в Telegram Mini App) -->
+    <section x-show="tgUser && myBookings.length && step === 1" x-cloak class="mt-4 space-y-2">
+      <h2 class="text-sm font-bold text-neutral-300">Мои записи</h2>
+      <template x-for="b in myBookings" :key="b.token">
+        <div class="rounded-2xl border border-sky-500/30 bg-sky-500/5 px-4 py-3">
+          <div class="flex items-center justify-between gap-3">
+            <div class="text-sm">
+              <span class="font-semibold" x-text="b.date_ru"></span>
+              <span class="text-neutral-400" x-text="', ' + b.start + '–' + b.end"></span>
+            </div>
+            <button type="button" class="chip-rose shrink-0" @click="cancelMy(b)">Отменить</button>
+          </div>
+          <div class="mt-1 text-xs text-neutral-400" x-text="b.services.join(', ')"></div>
+          <a :href="bookingLink(b.token)" class="mt-1 inline-block text-xs text-amber-400 underline">Открыть запись</a>
+        </div>
+      </template>
+    </section>
 
     <!-- Ошибка -->
     <div x-show="error" x-cloak class="mt-4 flex items-start justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-sm text-rose-200">
@@ -174,6 +194,48 @@
         <a class="text-amber-400 underline" :href="bookingUrl" x-text="bookingUrl"></a>
       </p>
 
+      <!-- Уведомления о записи -->
+      <div class="mt-4" x-show="booking && booking.status !== 'cancelled'">
+        <!-- Записались из Telegram: подтверждение и напоминание уже летят в чат -->
+        <div x-show="booking && booking.telegram_linked" x-cloak
+             class="rounded-2xl border border-sky-500/40 bg-sky-500/10 px-4 py-3 text-sm text-sky-200">
+          Подтверждение и напоминание придут вам в Telegram — бот напишет в этот чат.
+        </div>
+
+        <!-- Записались из браузера: включаем push и/или Telegram-бота -->
+        <div x-show="booking && !booking.telegram_linked" x-cloak class="card p-4">
+          <div class="text-sm font-bold">Напомнить об этой записи</div>
+
+          <button type="button" class="btn-amber mt-3 w-full" x-show="meta.push.enabled"
+                  :disabled="pushBusy" @click="enablePush()"
+                  x-text="pushBusy ? 'Включаем…' : (pushState === 'granted' ? 'Уведомления включены' : 'Включить push-уведомления')"></button>
+
+          <!-- iOS: push работает только в приложении на экране «Домой» -->
+          <div x-show="pushState === 'ios-not-installed'" x-cloak class="mt-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-200">
+            На iPhone уведомления работают в приложении на экране «Домой»:
+            <ol class="mt-1 list-decimal space-y-0.5 pl-4">
+              <li>Нажмите «Поделиться» <span class="text-neutral-400">(квадрат со стрелкой)</span></li>
+              <li>Выберите «На экран „Домой“»</li>
+              <li>Откройте приложение с экрана «Домой» и запишитесь снова — либо включите напоминание в Telegram ниже</li>
+            </ol>
+          </div>
+          <div x-show="pushState === 'denied' || pushState === 'iframe' || pushState === 'server'" x-cloak
+               class="mt-3 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200" x-text="pushMessage"></div>
+          <div x-show="pushState === 'granted'" x-cloak
+               class="mt-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
+            Готово — напомним об этой записи за 2 часа. Уведомления приходят, пока установлено приложение.
+          </div>
+
+          <a x-show="meta.bot_username" x-cloak
+             :href="'https://t.me/' + meta.bot_username + '?start=' + (booking ? booking.token : '')"
+             target="_blank" rel="noopener"
+             class="mt-3 flex items-center justify-center gap-2 rounded-xl border border-sky-500/40 bg-sky-500/10 px-4 py-2 text-sm font-semibold text-sky-300 transition-colors hover:border-sky-400">
+            Напоминание в Telegram
+            <span class="text-xs font-normal text-sky-400/70">открыть бота</span>
+          </a>
+        </div>
+      </div>
+
       <div class="mt-4 space-y-2">
         <button type="button" class="btn-rose w-full" x-show="booking && booking.status !== 'cancelled'" @click="cancelBooking">Отменить запись</button>
         <button type="button" class="btn w-full" @click="restart">Записаться ещё раз</button>
@@ -184,7 +246,7 @@
   </div>
 
   <!-- Нижняя панель -->
-  <div class="fixed inset-x-0 bottom-0 border-t border-neutral-800 bg-neutral-950/95 backdrop-blur" x-show="step <= 3">
+  <div class="safe-bottom fixed inset-x-0 bottom-0 border-t border-neutral-800 bg-neutral-950/95 backdrop-blur" x-show="step <= 3">
     <div class="mx-auto flex max-w-md items-center justify-between gap-3 px-4 py-3">
       <div class="text-xs">
         <div class="text-neutral-400" x-text="footerLabel"></div>
@@ -221,17 +283,105 @@ function widget(preselect) {
     bookingUrl: '',
     error: '',
 
+    // Telegram Mini App
+    tg: null,
+    tgUser: null,
+    myBookings: [],
+
+    // Мета с сервера (push, бот) и состояние подписки на уведомления
+    meta: { push: { enabled: false, public_key: '' }, bot_username: '', base_url: '' },
+    pushState: '',
+    pushMessage: '',
+    pushBusy: false,
+
     async init() {
+      this.initTelegram();
+      this.$watch('step', () => this.syncTgBackButton());
       try {
         const r = await fetch('/api/services');
         const d = await r.json();
         this.services = d.services;
+        if (d.meta) this.meta = d.meta;
         this.buildDates(d.today, d.horizon_days || 14);
         if (preselect) {
           this.services.forEach(s => { if (s.id === Number(preselect)) this.selected[s.id] = true; });
         }
+        await this.loadTelegramSession();
       } catch (e) {
         this.error = 'Не удалось загрузить список услуг. Обновите страницу.';
+      }
+    },
+
+    syncTgBackButton() {
+      if (!this.tg || !this.tg.BackButton) return;
+      try {
+        if (this.step > 1 && this.step <= 3) this.tg.BackButton.show();
+        else this.tg.BackButton.hide();
+      } catch (e) { /* ignore */ }
+    },
+
+    initTelegram() {
+      const wa = window.Telegram && window.Telegram.WebApp;
+      if (!wa || !wa.initData) return;
+      this.tg = wa;
+      try {
+        wa.ready();
+        wa.expand();
+        if (wa.setHeaderColor) wa.setHeaderColor('#0a0a0a');
+        if (wa.setBackgroundColor) wa.setBackgroundColor('#0a0a0a');
+        if (wa.disableVerticalSwipes) wa.disableVerticalSwipes();
+        // Кнопка «Назад» в шапке Telegram
+        if (wa.BackButton) {
+          wa.BackButton.onClick(() => this.back());
+        }
+      } catch (e) { /* старые клиенты Telegram */ }
+    },
+
+    async loadTelegramSession() {
+      if (!this.tg) return;
+      try {
+        const r = await fetch('/api/telegram/session', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ init_data: this.tg.initData }),
+        });
+        if (r.status === 503 || r.status === 401) return; // бот не настроен / данные устарели
+        if (!r.ok) return;
+        const d = await r.json();
+        this.tgUser = d.user;
+        this.myBookings = d.bookings || [];
+        if (!this.name && this.tgUser && this.tgUser.first_name) this.name = this.tgUser.first_name;
+      } catch (e) { /* не критично */ }
+    },
+
+    bookingLink(token) { return location.origin + '/booking/' + token; },
+
+    async cancelMy(b) {
+      if (!confirm('Отменить запись на ' + b.date_ru + '?')) return;
+      try {
+        const r = await fetch('/api/bookings/' + b.token + '/cancel', { method: 'POST' });
+        if (r.ok) {
+          this.myBookings = this.myBookings.filter(x => x.token !== b.token);
+        } else {
+          this.error = 'Не удалось отменить запись.';
+        }
+      } catch (e) {
+        this.error = 'Ошибка сети при отмене записи.';
+      }
+    },
+
+    async enablePush() {
+      if (!window.shaxPush || this.pushBusy) return;
+      this.pushBusy = true;
+      try {
+        const res = await window.shaxPush.subscribe('client', this.booking ? this.booking.token : null);
+        this.pushState = res.ok ? 'granted' : res.reason;
+        this.pushMessage = res.message || '';
+      } catch (e) {
+        this.pushState = 'error';
+        this.pushMessage = 'Не удалось включить уведомления: ' + e;
+      } finally {
+        this.pushBusy = false;
       }
     },
 
@@ -457,6 +607,7 @@ function widget(preselect) {
             name: this.name.trim(),
             phone: this.phone,
             consent: true,
+            tg_init_data: this.tg ? this.tg.initData : null,
           }),
         });
         const d = await r.json();
@@ -471,6 +622,11 @@ function widget(preselect) {
         }
         this.booking = d.booking;
         this.bookingUrl = location.origin + '/booking/' + d.token;
+        this.pushState = '';
+        this.pushMessage = '';
+        if (this.booking && this.booking.telegram_linked) {
+          this.myBookings = [this.booking].concat(this.myBookings);
+        }
         this.step = 4;
       } catch (e) {
         this.error = 'Ошибка сети. Проверьте соединение и попробуйте ещё раз.';
@@ -501,12 +657,14 @@ function widget(preselect) {
       this.date = '';
       this.time = '';
       this.slots = [];
-      this.name = '';
+      this.name = this.tgUser && this.tgUser.first_name ? this.tgUser.first_name : '';
       this.phone = '';
       this.consent = false;
       this.booking = null;
       this.bookingUrl = '';
       this.error = '';
+      this.pushState = '';
+      this.pushMessage = '';
     },
   };
 }

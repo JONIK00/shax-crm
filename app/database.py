@@ -53,11 +53,35 @@ class Base(DeclarativeBase):
     pass
 
 
+def _ensure_columns() -> None:
+    """Мягкая миграция: добавляет колонки, появившиеся в новых версиях,
+    в существующую базу SQLite (create_all новые колонки не добавляет)."""
+    from sqlalchemy import inspect, text
+
+    from . import models  # noqa: F401
+
+    insp = inspect(engine)
+    if "bookings" not in insp.get_table_names():
+        return
+    existing = {c["name"] for c in insp.get_columns("bookings")}
+    migrations = {
+        "tg_user_id": "ALTER TABLE bookings ADD COLUMN tg_user_id BIGINT",
+        "tg_chat_id": "ALTER TABLE bookings ADD COLUMN tg_chat_id BIGINT",
+        "reminded_at": "ALTER TABLE bookings ADD COLUMN reminded_at DATETIME",
+    }
+    with engine.begin() as conn:
+        for column, ddl in migrations.items():
+            if column not in existing:
+                conn.execute(text(ddl))
+                logger.info("Миграция: добавлена колонка bookings.%s", column)
+
+
 def init_db() -> None:
-    """Создаёт таблицы при первом запуске."""
+    """Создаёт таблицы при первом запуске и применяет мягкую миграцию."""
     from . import models  # noqa: F401 — нужны описания таблиц
 
     Base.metadata.create_all(bind=engine)
+    _ensure_columns()
     logger.info("База данных: %s", DB_PATH)
 
 

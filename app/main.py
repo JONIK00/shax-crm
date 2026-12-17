@@ -1,4 +1,5 @@
 """Точка входа: FastAPI-приложение CRM и виджета онлайн-записи «У Шаха»."""
+import asyncio
 import hmac as hmac_mod
 import json
 import logging
@@ -7,32 +8,52 @@ import re
 import secrets
 import threading
 from contextlib import asynccontextmanager
-from datetime import date as Date, timedelta
+from datetime import date as Date, datetime, timedelta
+from pathlib import Path
 from typing import Optional
 from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from . import push as push_mod
+from . import reminders as reminders_mod
 from . import scheduling as sch
+from . import settings_store
 from .admin_auth import COOKIE_NAME, is_admin, password_ok, session_value
 from .config import ADMIN_PASSWORD
 from .database import SessionLocal, get_db, init_db
-from .models import Booking, Service, TimeOff
+from .models import AppSetting, Booking, PushSubscription, Service, TimeOff
 from .seed import seed_services
-from .telegram import notify_booking_cancelled, notify_booking_created
+from .telegram import (
+    check_token,
+    get_bot_username,
+    notify_booking_cancelled,
+    notify_booking_created,
+    notify_client_cancelled,
+    notify_client_created,
+    send_message,
+)
+from .tg_mini import mini_app_user, validate_init_data
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("shax")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+STATIC_DIR = Path(os.path.join(BASE_DIR, "static"))
 templates = Jinja2Templates(directory=os.path.join(BASE_DIR, "templates"))
+
+ICON_FILES = {
+    "icon-192.png", "icon-512.png", "icon-maskable-192.png",
+    "icon-maskable-512.png", "apple-touch-icon.png",
+}
 
 STATUS_LABELS = {
     Booking.STATUS_CONFIRMED: "Подтверждена",
@@ -127,7 +148,13 @@ async def lifespan(app: FastAPI):
             logger.info("Загружено услуг по умолчанию: %d", created)
     if not ADMIN_PASSWORD:
         logger.warning("ADMIN_PASSWORD не задан — вход в админ-панель недоступен")
+    reminder_task = asyncio.create_task(reminders_mod.loop())
     yield
+    reminder_task.cancel()
+    try:
+        await reminder_task
+    except asyncio.CancelledError:
+        pass
 
 
 app = FastAPI(
@@ -160,6 +187,70 @@ class FrameAllowMiddleware(BaseHTTPMiddleware):
 
 app.add_middleware(FrameAllowMiddleware)
 
+
+@app.get("/healthz", include_in_schema=False)
+def healthz():
+    """Проверка живости для внешнего мониторинга: приложение + БД отвечают."""
+    from sqlalchemy import text
+    with SessionLocal() as db:
+        db.execute(text("SELECT 1"))
+    return {"ok": True}
+
+# Статика PWA: service worker и манифесты обязаны отдаваться из корня,
+# общие скрипты — с префикса /static
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+@app.get("/sw.js", include_in_schema=False)
+def sw_file():
+    return FileResponse(
+        STATIC_DIR / "sw.js", media_type="application/javascript",
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+@app.get("/manifest.webmanifest", include_in_schema=False)
+def manifest_file():
+    return FileResponse(
+        STATIC_DIR / "manifest.webmanifest", media_type="application/manifest+json",
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+@app.get("/manifest-admin.webmanifest", include_in_schema=False)
+def manifest_admin_file():
+    return FileResponse(
+        STATIC_DIR / "manifest-admin.webmanifest", media_type="application/manifest+json",
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+@app.get("/offline.html", include_in_schema=False)
+def offline_file():
+    return FileResponse(STATIC_DIR / "offline.html", media_type="text/html")
+
+
+@app.get("/icons/{filename}", include_in_schema=False)
+def icon_file(filename: str):
+    if filename not in ICON_FILES:
+        raise HTTPException(status_code=404)
+    return FileResponse(STATIC_DIR / "icons" / filename, media_type="image/png")
+
+
+@app.get("/apple-touch-icon.png", include_in_schema=False)
+def apple_touch_icon():
+    return FileResponse(STATIC_DIR / "icons" / "apple-touch-icon.png", media_type="image/png")
+
+
+@app.get("/logo.svg", include_in_schema=False)
+def logo_file():
+    return FileResponse(
+        STATIC_DIR / "logo.svg",
+        media_type="image/svg+xml",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
 # Замок + повторная проверка доступности внутри одной транзакции —
 # защита от двойного бронирования одного слота.
 BOOKING_LOCK = threading.Lock()
@@ -188,6 +279,7 @@ def booking_public(b: Booking) -> dict:
         "services": [s.get("name", "") for s in services],
         "client_name": b.client_name,
         "phone_fmt": fmt_phone(b.phone),
+        "telegram_linked": bool(b.tg_chat_id or b.tg_user_id),
     }
 
 
@@ -218,6 +310,18 @@ class BookingCreate(BaseModel):
     name: str
     phone: str
     consent: bool
+    # Подписанные initData Telegram Mini App (если запись идёт из Telegram)
+    tg_init_data: Optional[str] = None
+
+
+def client_meta() -> dict:
+    """Мета для фронтенда виджета: доступность push и бота."""
+    public_key = settings_store.get_vapid_pair()[0] if push_mod.push_enabled() else ""
+    return {
+        "push": {"enabled": bool(public_key), "public_key": public_key},
+        "bot_username": get_bot_username(),
+        "base_url": settings_store.get_public_base_url(),
+    }
 
 
 @app.get("/api/services")
@@ -229,6 +333,7 @@ def api_services(db: Session = Depends(get_db)):
         "today": sch.today_msk().isoformat(),
         "horizon_days": sch.BOOKING_HORIZON_DAYS,
         "services": [s.as_dict() for s in services],
+        "meta": client_meta(),
     }
 
 
@@ -289,6 +394,18 @@ def api_create_booking(payload: BookingCreate, db: Session = Depends(get_db)):
     if start_min % sch.STEP_MIN != 0:
         raise HTTPException(status_code=400, detail="Время должно быть кратно 30 минутам")
 
+    # Привязка Telegram-аккаунта клиента (запись через Mini App).
+    # Ошибка проверки initData не должна ломать саму запись.
+    tg_user = None
+    if payload.tg_init_data:
+        token = settings_store.get_telegram_token()
+        if token:
+            data = validate_init_data(payload.tg_init_data, token)
+            if data:
+                tg_user = mini_app_user(data)
+            else:
+                logger.warning("tg_init_data не прошла проверку — запись без привязки Telegram")
+
     with BOOKING_LOCK:
         services = db.execute(
             select(Service)
@@ -314,11 +431,16 @@ def api_create_booking(payload: BookingCreate, db: Session = Depends(get_db)):
             duration_min=duration,
             price_total=price,
             services_snapshot=json.dumps([s.as_dict() for s in services], ensure_ascii=False),
+            tg_user_id=tg_user["id"] if tg_user else None,
+            tg_chat_id=tg_user["id"] if tg_user else None,
         )
         db.add(booking)
         db.commit()
 
     notify_booking_created(booking, source="online")
+    push_mod.notify_admins_new_booking(booking)
+    notify_client_created(booking)
+    push_mod.notify_client_created(booking)
     return {"ok": True, "token": booking.token, "booking": booking_public(booking)}
 
 
@@ -342,7 +464,184 @@ def api_cancel_booking(token: str, db: Session = Depends(get_db)):
     booking.status = Booking.STATUS_CANCELLED
     db.commit()
     notify_booking_cancelled(booking, by_admin=False)
+    push_mod.notify_admins_cancelled(booking, by_admin=False)
+    notify_client_cancelled(booking)
+    push_mod.notify_client_cancelled(booking)
     return {"ok": True, "status": "cancelled", "booking": booking_public(booking)}
+
+
+# ----------------------------------------------------------------------------
+# Telegram: сессия Mini App и вебхук бота
+# ----------------------------------------------------------------------------
+
+class TgSessionIn(BaseModel):
+    init_data: str
+
+
+@app.post("/api/telegram/session")
+def api_telegram_session(payload: TgSessionIn, db: Session = Depends(get_db)):
+    """Проверка initData и активные записи пользователя Mini App."""
+    token = settings_store.get_telegram_token()
+    if not token:
+        raise HTTPException(status_code=503, detail="Telegram-бот не настроен")
+    data = validate_init_data(payload.init_data, token)
+    if not data:
+        raise HTTPException(status_code=401, detail="Данные Telegram не прошли проверку")
+    user = mini_app_user(data)
+    if not user:
+        raise HTTPException(status_code=400, detail="В initData нет данных пользователя")
+    bookings = (
+        db.execute(
+            select(Booking)
+            .where(
+                Booking.tg_user_id == user["id"],
+                Booking.status == Booking.STATUS_CONFIRMED,
+                Booking.date >= sch.today_msk(),
+            )
+            .order_by(Booking.date, Booking.start_min)
+        ).scalars().all()
+    )
+    return {"ok": True, "user": user, "bookings": [booking_public(b) for b in bookings]}
+
+
+@app.post("/api/telegram/webhook")
+async def api_telegram_webhook(request: Request, db: Session = Depends(get_db)):
+    """Вебхук Telegram: /start с кодом записи привязывает чат клиента
+    (напоминания в Telegram), /stop отвязывает."""
+    secret = settings_store.get_webhook_secret()
+    if not secret or request.headers.get("X-Telegram-Bot-Api-Secret-Token") != secret:
+        raise HTTPException(status_code=403, detail="Запрещено")
+
+    try:
+        update = await request.json()
+    except Exception:
+        return {"ok": True}
+
+    message = update.get("message") or update.get("channel_post") or {}
+    text = (message.get("text") or "").strip()
+    chat_id = message.get("chat", {}).get("id")
+    if not text or not chat_id:
+        return {"ok": True}
+
+    parts = text.split(maxsplit=1)
+    command = parts[0].split("@")[0].lower()
+    payload = parts[1].strip() if len(parts) > 1 else ""
+
+    if command == "/start":
+        if payload:
+            booking = (
+                db.execute(select(Booking).where(Booking.token == payload)).scalar_one_or_none()
+            )
+            if booking is None:
+                send_message(chat_id, "Не нашли такую запись. Проверьте ссылку или запишитесь заново.")
+                return {"ok": True}
+            booking.tg_user_id = booking.tg_user_id or chat_id
+            booking.tg_chat_id = chat_id
+            db.commit()
+            send_message(
+                chat_id,
+                f"Готово! Напомним вам о записи {booking.date:%d.%m} в "
+                f"{sch.fmt_time(booking.start_min)}.\nЕсли планы изменятся — напишите /stop.",
+            )
+            return {"ok": True}
+        base = settings_store.get_public_base_url()
+        buttons = [[{"text": "Записаться", "url": f"{base}/widget"}]] if base else None
+        send_message(
+            chat_id,
+            "Привет! Это бот барбершопа «У Шаха».\n"
+            "Запишитесь онлайн — и мы напомним о визите прямо сюда.",
+            buttons=buttons,
+        )
+        return {"ok": True}
+
+    if command == "/stop":
+        found = db.execute(
+            select(Booking).where(Booking.tg_chat_id == chat_id)
+        ).scalars().all()
+        for b in found:
+            b.tg_chat_id = None
+            b.tg_user_id = None
+        if found:
+            db.commit()
+        send_message(chat_id, "Напоминания в Telegram отключены. Будем рады видеть вас снова!")
+        return {"ok": True}
+
+    return {"ok": True}
+
+
+# ----------------------------------------------------------------------------
+# Web Push: конфиг, подписка, тест
+# ----------------------------------------------------------------------------
+
+@app.get("/api/push/config")
+def api_push_config():
+    public_key = settings_store.get_vapid_pair()[0] if push_mod.push_enabled() else ""
+    return {"enabled": bool(public_key), "public_key": public_key}
+
+
+class PushSubscribeIn(BaseModel):
+    subscription: dict
+    kind: str = "client"          # admin | client
+    booking_token: Optional[str] = None
+
+
+@app.post("/api/push/subscribe")
+def api_push_subscribe(payload: PushSubscribeIn, request: Request, db: Session = Depends(get_db)):
+    if not push_mod.push_enabled():
+        raise HTTPException(status_code=503, detail="Push не настроен: сгенерируйте VAPID-ключи в админке")
+    if payload.kind == "admin" and not is_admin(request):
+        raise HTTPException(status_code=403, detail="Требуется вход в админ-панель")
+    if payload.kind not in ("admin", "client"):
+        raise HTTPException(status_code=400, detail="Некорректный kind")
+
+    sub = payload.subscription or {}
+    endpoint = str(sub.get("endpoint") or "")
+    keys = sub.get("keys") or {}
+    p256dh = str(keys.get("p256dh") or "")
+    auth = str(keys.get("auth") or "")
+    if not endpoint.startswith("https://") or not p256dh or not auth:
+        raise HTTPException(status_code=400, detail="Некорректная подписка")
+
+    existing = (
+        db.execute(select(PushSubscription).where(PushSubscription.endpoint == endpoint))
+        .scalar_one_or_none()
+    )
+    if existing is None:
+        existing = PushSubscription(endpoint=endpoint)
+        db.add(existing)
+    existing.p256dh = p256dh
+    existing.auth = auth
+    existing.kind = payload.kind
+    existing.booking_token = payload.booking_token if payload.kind == "client" else None
+    existing.last_error = ""
+    db.commit()
+    return {"ok": True}
+
+
+class PushUnsubscribeIn(BaseModel):
+    endpoint: str
+
+
+@app.post("/api/push/unsubscribe")
+def api_push_unsubscribe(payload: PushUnsubscribeIn, db: Session = Depends(get_db)):
+    sub = (
+        db.execute(select(PushSubscription).where(PushSubscription.endpoint == payload.endpoint))
+        .scalar_one_or_none()
+    )
+    if sub is not None:
+        db.delete(sub)
+        db.commit()
+    return {"ok": True}
+
+
+@app.post("/api/push/test")
+def api_push_test(request: Request):
+    if not is_admin(request):
+        raise HTTPException(status_code=403, detail="Требуется вход в админ-панель")
+    if not push_mod.push_enabled():
+        raise HTTPException(status_code=503, detail="Push не настроен: сгенерируйте VAPID-ключи")
+    sent, failed = push_mod.send_test_admin()
+    return {"ok": True, "sent": sent, "failed": failed}
 
 
 # ----------------------------------------------------------------------------
@@ -570,6 +869,9 @@ def admin_set_status(
     db.commit()
     if status == Booking.STATUS_CANCELLED and was != Booking.STATUS_CANCELLED:
         notify_booking_cancelled(booking, by_admin=True)
+        push_mod.notify_admins_cancelled(booking, by_admin=True)
+        notify_client_cancelled(booking)
+        push_mod.notify_client_cancelled(booking)
     return _day_redirect(day, "Статус обновлён")
 
 
@@ -709,3 +1011,98 @@ def admin_service_edit(
     service.active = active is not None
     db.commit()
     return _svc_redirect("Услуга сохранена")
+
+
+# ----------------------------------------------------------------------------
+# Админ-панель: уведомления (Telegram + Web Push)
+# ----------------------------------------------------------------------------
+
+def _notif_redirect(msg: str) -> RedirectResponse:
+    return RedirectResponse(f"/admin/notifications?msg={quote(msg)}", status_code=303)
+
+
+@app.get("/admin/notifications", response_class=HTMLResponse)
+def admin_notifications_page(
+    request: Request,
+    msg: str = Query(""),
+    db: Session = Depends(get_db),
+):
+    if not is_admin(request):
+        return RedirectResponse("/admin", status_code=303)
+    summary = settings_store.setting_summary()
+    admin_subs = db.execute(
+        select(func.count(PushSubscription.id)).where(PushSubscription.kind == "admin")
+    ).scalar_one()
+    client_subs = db.execute(
+        select(func.count(PushSubscription.id)).where(PushSubscription.kind == "client")
+    ).scalar_one()
+    bot_username = get_bot_username()
+    base_url = settings_store.get_public_base_url()
+    return templates.TemplateResponse(
+        request,
+        "admin_notifications.html",
+        {
+            "msg": msg,
+            "settings": summary,
+            "bot_username": bot_username,
+            "base_url": base_url,
+            "webhook_secret": settings_store.get_webhook_secret(),
+            "push_enabled": push_mod.push_enabled(),
+            "admin_subs": admin_subs,
+            "client_subs": client_subs,
+        },
+    )
+
+
+@app.post("/admin/notifications/save")
+def admin_notifications_save(
+    request: Request,
+    bot_token: str = Form(""),
+    chat_id: str = Form(""),
+    base_url: str = Form(""),
+):
+    if not is_admin(request):
+        return RedirectResponse("/admin", status_code=303)
+
+    bot_token = bot_token.strip()
+    if bot_token:
+        check = check_token(bot_token)
+        if not check["ok"]:
+            return _notif_redirect(f"Токен бота не принят: {check['error']}")
+        settings_store.set_setting("TELEGRAM_BOT_TOKEN", bot_token)
+        # сменился бот — сбросим кэш юзернейма
+        from .telegram import _bot_username_cache
+        _bot_username_cache.pop(bot_token, None)
+    elif settings_store.is_overridden("TELEGRAM_BOT_TOKEN"):
+        # пустое поле = вернуться к значению из окружения
+        settings_store.set_setting("TELEGRAM_BOT_TOKEN", "")
+
+    if chat_id.strip():
+        if not re.fullmatch(r"-?\d{4,}", chat_id.strip()):
+            return _notif_redirect("ID чата должен быть числом (узнать: @userinfobot)")
+        settings_store.set_setting("TELEGRAM_CHAT_ID", chat_id.strip())
+    elif settings_store.is_overridden("TELEGRAM_CHAT_ID"):
+        settings_store.set_setting("TELEGRAM_CHAT_ID", "")
+
+    if base_url.strip():
+        url = base_url.strip()
+        if not url.startswith("https://"):
+            return _notif_redirect("Публичный адрес должен начинаться с https://")
+        settings_store.set_setting("PUBLIC_BASE_URL", url)
+    elif settings_store.is_overridden("PUBLIC_BASE_URL"):
+        settings_store.set_setting("PUBLIC_BASE_URL", "")
+
+    return _notif_redirect("Настройки сохранены")
+
+
+@app.post("/admin/notifications/vapid")
+def admin_notifications_vapid(request: Request):
+    if not is_admin(request):
+        return RedirectResponse("/admin", status_code=303)
+    try:
+        public, private = push_mod.generate_vapid_pair()
+    except Exception as exc:
+        return _notif_redirect(f"Не удалось сгенерировать ключи: {exc}")
+    settings_store.set_setting("VAPID_PUBLIC_KEY", public)
+    settings_store.set_setting("VAPID_PRIVATE_KEY", private)
+    return _notif_redirect("VAPID-ключи сгенерированы — Web Push включён. Старые подписки устареют, включите уведомления заново.")
