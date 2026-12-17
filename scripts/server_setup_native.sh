@@ -121,17 +121,23 @@ if [ "$DRY_RUN" -eq 0 ]; then
 fi
 
 # --- 4. systemd-сервис shax-crm ---------------------------------------------------
+# Сервис работает от выделенного системного пользователя shax (не root):
+# даже если в приложении найдут уязвимость, последствия ограничены правами этого пользователя.
 UNIT="[Unit]
 Description=Shax CRM (FastAPI + uvicorn)
 After=network.target
 
 [Service]
 Type=simple
+User=shax
+Group=shax
 WorkingDirectory=$ROOT
 ExecStart=$VENV/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
 Restart=always
 RestartSec=5
 # .env приложение читает само (python-dotenv) из WorkingDirectory
+NoNewPrivileges=true
+PrivateTmp=true
 
 [Install]
 WantedBy=multi-user.target"
@@ -139,6 +145,11 @@ if [ "$DRY_RUN" -eq 1 ]; then
   say "Пробный запуск: вот файлы, которые были бы созданы:"
   printf '\n--- /etc/systemd/system/shax-crm.service ---\n%s\n' "$UNIT"
 else
+  say "Создаю системного пользователя shax и права на файлы…"
+  if ! id -u shax >/dev/null 2>&1; then
+    useradd --system --home-dir "$ROOT" --shell /usr/sbin/nologin shax
+  fi
+  chown -R shax:shax "$ROOT"
   say "Регистрирую systemd-сервис shax-crm…"
   printf '%s\n' "$UNIT" > /etc/systemd/system/shax-crm.service
   systemctl daemon-reload
