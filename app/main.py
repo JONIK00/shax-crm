@@ -7,6 +7,7 @@ import os
 import re
 import secrets
 import threading
+import time
 from contextlib import asynccontextmanager
 from datetime import date as Date, datetime, timedelta
 from pathlib import Path
@@ -493,6 +494,39 @@ def api_cancel_booking(token: str, background: BackgroundTasks, db: Session = De
 # Telegram: сессия Mini App и вебхук бота
 # ----------------------------------------------------------------------------
 
+MASTER_LINK_TTL_SEC = 15 * 60  # код привязки мастерского чата живёт 15 минут
+MASTER_LINK_KEY = "tg:link_code"
+
+
+def _new_master_link_code(db: Session) -> str:
+    """Создаёт одноразовый код привязки (активен только последний)."""
+    code = str(400000 + secrets.randbelow(600000))
+    value = json.dumps({"code": code, "expires_at": time.time() + MASTER_LINK_TTL_SEC})
+    row = db.get(AppSetting, MASTER_LINK_KEY)
+    if row is None:
+        db.add(AppSetting(key=MASTER_LINK_KEY, value=value))
+    else:
+        row.value = value
+    db.commit()
+    return code
+
+
+def _active_master_link_code(db: Session) -> tuple[str, int]:
+    """(код, осталось минут) или ('', 0), если кода нет / он истёк."""
+    row = db.get(AppSetting, MASTER_LINK_KEY)
+    if row is None:
+        return "", 0
+    try:
+        data = json.loads(row.value)
+        code = str(data.get("code", ""))
+        expires_at = float(data.get("expires_at", 0))
+    except (ValueError, TypeError):
+        return "", 0
+    if code and expires_at > time.time():
+        return code, max(1, round((expires_at - time.time()) / 60))
+    return "", 0
+
+
 class TgSessionIn(BaseModel):
     init_data: str
 
@@ -525,8 +559,11 @@ def api_telegram_session(payload: TgSessionIn, db: Session = Depends(get_db)):
 
 @app.post("/api/telegram/webhook")
 async def api_telegram_webhook(request: Request, db: Session = Depends(get_db)):
-    """Вебхук Telegram: /start с кодом записи привязывает чат клиента
-    (напоминания в Telegram), /stop отвязывает."""
+    """Вебхук Telegram:
+    /start <код записи> — привязать чат клиента (напоминания);
+    /link <код>         — закрепить этот чат как мастерской
+                          (код выдаёт админка: «Уведомления»);
+    /stop               — отвязать клиентские напоминания."""
     secret = settings_store.get_webhook_secret()
     if not secret or request.headers.get("X-Telegram-Bot-Api-Secret-Token") != secret:
         raise HTTPException(status_code=403, detail="Запрещено")
@@ -546,6 +583,49 @@ async def api_telegram_webhook(request: Request, db: Session = Depends(get_db)):
     command = parts[0].split("@")[0].lower()
     payload = parts[1].strip() if len(parts) > 1 else ""
 
+    if command == "/link":
+        chat_type = (message.get("chat") or {}).get("type", "")
+        if not payload:
+            send_message(
+                chat_id,
+                "Напишите так: /link КОД\n"
+                "Код можно получить в админке CRM: «Уведомления» → «Чат мастера».",
+            )
+            return {"ok": True}
+        if chat_type != "private":
+            send_message(chat_id, "Привязать мастерской чат можно только в личной переписке с ботом.")
+            return {"ok": True}
+        row = db.get(AppSetting, MASTER_LINK_KEY)
+        data: dict = {}
+        if row is not None:
+            try:
+                data = json.loads(row.value)
+            except (ValueError, TypeError):
+                data = {}
+        if (
+            str(data.get("code", "")) != payload.strip()
+            or float(data.get("expires_at", 0)) <= time.time()
+        ):
+            send_message(
+                chat_id,
+                "Код неверный или истёк. Сгенерируйте новый в админке CRM: «Уведомления» → «Чат мастера».",
+            )
+            return {"ok": True}
+        settings_store.set_setting("TELEGRAM_CHAT_ID", str(chat_id))
+        db.delete(row)
+        db.commit()
+        logger.info("Мастерской чат привязан кодом: %s", chat_id)
+        send_message(
+            chat_id,
+            "Готово — это чат мастера.\n\n"
+            "Сюда будут приходить:\n"
+            "• новые записи\n"
+            "• отмены\n"
+            "• сводка дня в 10:00\n"
+            "• напоминания о визитах",
+        )
+        return {"ok": True}
+
     if command == "/start":
         if payload:
             booking = (
@@ -564,38 +644,14 @@ async def api_telegram_webhook(request: Request, db: Session = Depends(get_db)):
             )
             return {"ok": True}
 
-        # Первый /start в личном чате закрепляет этот чат как мастерской:
-        # сюда пойдут новые записи, отмены, сводка дня и напоминания.
-        # Владельцу не нужно искать свой chat_id — просто написать боту.
-        chat_type = (message.get("chat") or {}).get("type", "")
-        became_master = False
-        if chat_type == "private" and not settings_store.get_telegram_chat_id():
-            settings_store.set_setting("TELEGRAM_CHAT_ID", str(chat_id))
-            became_master = True
-            logger.info("Чат %s привязан как мастерский (/start)", chat_id)
-
         base = settings_store.get_public_base_url()
         buttons = [[{"text": "Записаться", "url": f"{base}/widget"}]] if base else None
-        if became_master:
-            send_message(
-                chat_id,
-                "Готово — это чат мастера.\n\n"
-                "Сюда будут приходить:\n"
-                "• новые записи\n"
-                "• отмены\n"
-                "• сводка дня в 10:00\n"
-                "• напоминания о визитах\n\n"
-                "Если сообщение пришло по ошибке — скажите администратору, "
-                "он изменит чат в настройках уведомлений.",
-                buttons=buttons,
-            )
-        else:
-            send_message(
-                chat_id,
-                "Привет! Это бот барбершопа «У Шаха».\n"
-                "Запишитесь онлайн — и мы напомним о визите прямо сюда.",
-                buttons=buttons,
-            )
+        send_message(
+            chat_id,
+            "Привет! Это бот барбершопа «У Шаха».\n"
+            "Запишитесь онлайн — и мы напомним о визите прямо сюда.",
+            buttons=buttons,
+        )
         return {"ok": True}
 
     if command == "/stop":
@@ -606,7 +662,7 @@ async def api_telegram_webhook(request: Request, db: Session = Depends(get_db)):
             send_message(
                 chat_id,
                 "Это чат мастера — уведомления о записях продолжат приходить.\n"
-                "Отключить их можно только в админке (Уведомления → ID чата мастера).",
+                "Отключить их можно только в админке (Уведомления).",
             )
             return {"ok": True}
         found = db.execute(
@@ -1096,6 +1152,7 @@ def admin_notifications_page(
     ).scalar_one()
     bot_username = get_bot_username()
     base_url = settings_store.get_public_base_url()
+    link_code, link_minutes = _active_master_link_code(db)
     return templates.TemplateResponse(
         request,
         "admin_notifications.html",
@@ -1104,6 +1161,8 @@ def admin_notifications_page(
             "settings": summary,
             "bot_username": bot_username,
             "base_url": base_url,
+            "link_code": link_code,
+            "link_minutes": link_minutes,
             "webhook_secret": settings_store.get_webhook_secret(),
             "push_enabled": push_mod.push_enabled(),
             "admin_subs": admin_subs,
@@ -1151,6 +1210,15 @@ def admin_notifications_save(
         settings_store.set_setting("PUBLIC_BASE_URL", "")
 
     return _notif_redirect("Настройки сохранены")
+
+
+@app.post("/admin/notifications/linkcode")
+def admin_notifications_linkcode(request: Request, db: Session = Depends(get_db)):
+    """Новый одноразовый код привязки мастерского чата (/link КОД)."""
+    if not is_admin(request):
+        return RedirectResponse("/admin", status_code=303)
+    code = _new_master_link_code(db)
+    return _notif_redirect(f"Код {code}: напишите боту /link {code} в течение 15 минут")
 
 
 @app.post("/admin/notifications/vapid")

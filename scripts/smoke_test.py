@@ -363,48 +363,82 @@ def main():
     if r.status_code == 200:
         check("запись без привязки TG", r.json()["booking"]["telegram_linked"] is False)
 
-    # ---------- 9b. Вебхук с правильным секретом: привязки мастера и клиента ----------
+    # ---------- 9b. Вебхук с правильным секретом: /link и привязки ----------
     wh_secret = os.getenv("TELEGRAM_WEBHOOK_SECRET", "")
     if wh_secret:
         H = {"X-Telegram-Bot-Api-Secret-Token": wh_secret}
+        MASTER = 555000111
 
-        # первый /start в личном чате закрепляет чат мастера
+        def master_bound(val):
+            return f'placeholder="{val}"' in c.get("/admin/notifications").text
+
+        def gen_link_code():
+            rr = c.post("/admin/notifications/linkcode", follow_redirects=False)
+            assert rr.status_code == 303, f"linkcode: {rr.status_code}"
+            mm = re.search(r'id="tg-link-code"[^>]*>/link (\d{6})<', c.get("/admin/notifications").text)
+            assert mm, "код привязки не найден на странице"
+            return mm.group(1)
+
+        # /start больше никогда не закрепляет чат мастера
         r = c.post(
             "/api/telegram/webhook",
             headers=H,
-            json={"message": {"text": "/start", "chat": {"id": 555000111, "type": "private"}}},
+            json={"message": {"text": "/start", "chat": {"id": MASTER, "type": "private"}}},
         )
         check("вебхук /start 200", r.status_code == 200 and r.json().get("ok") is True)
-        r = c.get("/admin/notifications")
-        check("первый /start привязал чат мастера", 'placeholder="555000111"' in r.text)
+        check("/start не привязывает чат мастера", not master_bound(MASTER))
 
-        # повторный /start от другого человека чат не перехватывает
-        c.post(
+        # /link без кода и с неверным кодом не привязывает
+        c.post("/api/telegram/webhook", headers=H,
+               json={"message": {"text": "/link", "chat": {"id": MASTER, "type": "private"}}})
+        c.post("/api/telegram/webhook", headers=H,
+               json={"message": {"text": "/link 000000", "chat": {"id": MASTER, "type": "private"}}})
+        check("/link с неверным кодом не привязывает", not master_bound(MASTER))
+
+        # новый код заменяет предыдущий (активен только один)
+        code_a = gen_link_code()
+        code_b = gen_link_code()
+        check("новый код заменяет старый", code_a != code_b)
+
+        # старый код уже недействителен
+        c.post("/api/telegram/webhook", headers=H,
+               json={"message": {"text": f"/link {code_a}", "chat": {"id": 111222333, "type": "private"}}})
+        check("старый код недействителен", not master_bound("111222333"))
+
+        # /link из группы не работает
+        c.post("/api/telegram/webhook", headers=H,
+               json={"message": {"text": f"/link {code_b}", "chat": {"id": -100999, "type": "group"}}})
+        check("групповой /link не привязывает", not master_bound("-100999"))
+
+        # валидный код привязывает чат мастера и гаснет
+        r = c.post(
             "/api/telegram/webhook",
             headers=H,
-            json={"message": {"text": "/start", "chat": {"id": 222333444, "type": "private"}}},
+            json={"message": {"text": f"/link {code_b}", "chat": {"id": MASTER, "type": "private"}}},
         )
-        r = c.get("/admin/notifications")
-        check("повторный /start не меняет чат мастера", 'placeholder="555000111"' in r.text)
+        check("вебхук /link 200", r.status_code == 200)
+        check("/link привязал чат мастера", master_bound(MASTER))
+        check("код погашен после привязки", "tg-link-code" not in c.get("/admin/notifications").text)
 
-        # /start из группового чата мастером не становится
-        c.post(
-            "/api/telegram/webhook",
-            headers=H,
-            json={"message": {"text": "/start", "chat": {"id": -100999, "type": "group"}}},
-        )
-        r = c.get("/admin/notifications")
-        check("групповой /start не привязал мастера", 'placeholder="555000111"' in r.text)
+        # /start от другого человека чат не перехватывает
+        c.post("/api/telegram/webhook", headers=H,
+               json={"message": {"text": "/start", "chat": {"id": 999888777, "type": "private"}}})
+        check("чужой /start не меняет чат мастера", master_bound(MASTER))
 
         # /stop от мастера не отвязывает уведомления о записях
         r = c.post(
             "/api/telegram/webhook",
             headers=H,
-            json={"message": {"text": "/stop", "chat": {"id": 555000111, "type": "private"}}},
+            json={"message": {"text": "/stop", "chat": {"id": MASTER, "type": "private"}}},
         )
         check("вебхук /stop мастера 200", r.status_code == 200)
-        r = c.get("/admin/notifications")
-        check("/stop мастера не отвязал чат", 'placeholder="555000111"' in r.text)
+        check("/stop мастера не отвязал чат", master_bound(MASTER))
+
+        # повторная привязка новым кодом меняет чат мастера
+        code_c = gen_link_code()
+        c.post("/api/telegram/webhook", headers=H,
+               json={"message": {"text": f"/link {code_c}", "chat": {"id": 222333444, "type": "private"}}})
+        check("перепривязка новым кодом работает", master_bound("222333444"))
 
         # /start с кодом записи привязывает клиента
         r = c.post("/api/bookings", json=dict(payload, time="18:30", name="Клиент Тг"))

@@ -34,7 +34,7 @@
                  placeholder="{{ 'задан — введите новый, чтобы заменить' if settings.TELEGRAM_BOT_TOKEN.set else '123456:ABC-DEF...' }}">
         </label>
         <label class="block text-sm">
-          ID чата мастера (проще: напишите боту /start — привяжется само)
+          ID чата мастера — вручную (необязательно; проще кодом ↓)
           <input class="inp" name="chat_id" inputmode="numeric"
                  placeholder="{{ settings.TELEGRAM_CHAT_ID.masked if settings.TELEGRAM_CHAT_ID.set else '123456789' }}">
         </label>
@@ -45,10 +45,36 @@
         <button type="submit" class="btn-amber w-full">Сохранить</button>
       </form>
 
+      <!-- Привязка чата мастера кодом (без поиска ID) -->
+      <div class="mt-4 rounded-xl border border-neutral-800 bg-neutral-900/60 p-3">
+        <div class="flex items-center justify-between">
+          <h2 class="text-sm font-bold">Чат мастера</h2>
+          {% if settings.TELEGRAM_CHAT_ID.set %}
+          <span class="badge badge-confirmed">привязан</span>
+          {% else %}
+          <span class="badge badge-cancelled">не привязан</span>
+          {% endif %}
+        </div>
+        <p class="mt-1 text-xs text-neutral-400">
+          Сюда приходят новые записи, отмены, сводка дня и напоминания.
+          Сгенерируйте код и напишите боту{% if bot_username %} <b>@{{ bot_username }}</b>{% endif %}
+          команду <b>/link КОД</b> — ID чата искать не нужно.
+        </p>
+        <form method="post" action="/admin/notifications/linkcode" class="mt-2">
+          <button type="submit" class="btn w-full">Сгенерировать код привязки</button>
+        </form>
+        {% if link_code %}
+        <div class="mt-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-center">
+          <div class="text-xs text-amber-200">Напишите боту в Telegram:</div>
+          <code id="tg-link-code" class="mt-1 block text-2xl font-black tracking-widest text-amber-300">/link {{ link_code }}</code>
+          <div class="mt-1 text-xs text-neutral-400">код действует {{ link_minutes }} мин · привязывается один чат</div>
+        </div>
+        {% endif %}
+      </div>
+
       <div class="mt-3 space-y-1 text-xs text-neutral-400">
         <p>Пустое поле = остаётся прежнее значение (или из файла .env).</p>
-        <p>Как привязать уведомления мастеру: с телефона мастера напишите этому боту
-          <b>/start</b> — ID чата заполнится сам (первый /start закрепляет чат). Указать вручную можно через @userinfobot.</p>
+        <p>ID чата вручную — запасной способ (@userinfobot покажет ваш ID); для группы — отрицательное число.</p>
         {% if settings.TELEGRAM_BOT_TOKEN.set %}
         <p>Секрет вебхука (для scripts/setup_bot.py):
           <code class="break-all rounded bg-neutral-800 px-1.5 py-0.5 text-neutral-200">{{ webhook_secret }}</code>
