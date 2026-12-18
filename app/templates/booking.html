@@ -71,6 +71,15 @@
     </div>
     {% endif %}
 
+    {% if show_tg_link %}
+    <a href="https://t.me/{{ bot_username }}?start={{ b.token }}" target="_blank" rel="noopener"
+       class="mt-2 flex items-center justify-center gap-2 rounded-xl border border-sky-500/40 bg-sky-500/10 px-4 py-2 text-sm font-semibold text-sky-300 transition-colors hover:border-sky-400">
+      Напоминание в Telegram
+      <span class="text-xs font-normal text-sky-400/70">открыть бота</span>
+    </a>
+    <p class="mt-2 text-center text-[11px] text-neutral-500">Откройте бота и нажмите «Start» — напомним об этом визите прямо в чат.</p>
+    {% endif %}
+
     <a href="/widget" class="btn mt-2 w-full">Записаться снова</a>
   </div>
 

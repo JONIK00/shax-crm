@@ -436,6 +436,20 @@ def api_create_booking(
             tg_user_id=tg_user["id"] if tg_user else None,
             tg_chat_id=tg_user["id"] if tg_user else None,
         )
+        # Авто-привязка Telegram по телефону (повторный клиент): если этот номер
+        # уже включал напоминания в TG (через Mini App или /start), новая запись
+        # привязывается к тому же чату автоматически — клиенту не нужно тапать
+        # кнопку заново на каждом визите.
+        if tg_user is None:
+            prev = db.execute(
+                select(Booking)
+                .where(Booking.phone == phone, Booking.tg_chat_id.isnot(None))
+                .order_by(Booking.created_at.desc())
+                .limit(1)
+            ).scalars().first()
+            if prev is not None:
+                booking.tg_user_id = prev.tg_user_id
+                booking.tg_chat_id = prev.tg_chat_id
         db.add(booking)
         db.commit()
 
@@ -668,7 +682,11 @@ def booking_page(request: Request, token: str, db: Session = Depends(get_db)):
         return templates.TemplateResponse(
             request, "booking_not_found.html", {}, status_code=404
         )
-    return templates.TemplateResponse(request, "booking.html", {"b": booking_public(booking)})
+    # Ссылка «Напоминать в Telegram» — только если бот настроен и запись ещё не привязана
+    show_tg_link = bool(get_bot_username()) and not (booking.tg_chat_id or booking.tg_user_id)
+    return templates.TemplateResponse(
+        request, "booking.html", {"b": booking_public(booking), "show_tg_link": show_tg_link, "bot_username": get_bot_username()}
+    )
 
 
 # ----------------------------------------------------------------------------
