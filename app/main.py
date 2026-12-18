@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Optional
 from urllib.parse import quote
 
-from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, Form, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -373,7 +373,9 @@ def api_slots(
 
 
 @app.post("/api/bookings")
-def api_create_booking(payload: BookingCreate, db: Session = Depends(get_db)):
+def api_create_booking(
+    payload: BookingCreate, background: BackgroundTasks, db: Session = Depends(get_db)
+):
     if not payload.consent:
         raise HTTPException(status_code=400, detail="Требуется согласие на обработку персональных данных")
     name = payload.name.strip()
@@ -437,10 +439,12 @@ def api_create_booking(payload: BookingCreate, db: Session = Depends(get_db)):
         db.add(booking)
         db.commit()
 
-    notify_booking_created(booking, source="online")
-    push_mod.notify_admins_new_booking(booking)
-    notify_client_created(booking)
-    push_mod.notify_client_created(booking)
+    # Уведомления — в фоне, ПОСЛЕ ответа клиенту: до 4 сетевых вызовов
+    # (Telegram/push, timeout=10 c каждый) не должны задерживать браузер клиента.
+    background.add_task(notify_booking_created, booking, source="online")
+    background.add_task(push_mod.notify_admins_new_booking, booking)
+    background.add_task(notify_client_created, booking)
+    background.add_task(push_mod.notify_client_created, booking)
     return {"ok": True, "token": booking.token, "booking": booking_public(booking)}
 
 
@@ -453,7 +457,7 @@ def api_get_booking(token: str, db: Session = Depends(get_db)):
 
 
 @app.post("/api/bookings/{token}/cancel")
-def api_cancel_booking(token: str, db: Session = Depends(get_db)):
+def api_cancel_booking(token: str, background: BackgroundTasks, db: Session = Depends(get_db)):
     booking = db.execute(select(Booking).where(Booking.token == token)).scalar_one_or_none()
     if booking is None:
         raise HTTPException(status_code=404, detail="Запись не найдена")
@@ -463,10 +467,11 @@ def api_cancel_booking(token: str, db: Session = Depends(get_db)):
         raise HTTPException(status_code=409, detail="Эту запись нельзя отменить самостоятельно")
     booking.status = Booking.STATUS_CANCELLED
     db.commit()
-    notify_booking_cancelled(booking, by_admin=False)
-    push_mod.notify_admins_cancelled(booking, by_admin=False)
-    notify_client_cancelled(booking)
-    push_mod.notify_client_cancelled(booking)
+    # Уведомления — в фоне, после ответа (как при создании записи)
+    background.add_task(notify_booking_cancelled, booking, by_admin=False)
+    background.add_task(push_mod.notify_admins_cancelled, booking, by_admin=False)
+    background.add_task(notify_client_cancelled, booking)
+    background.add_task(push_mod.notify_client_cancelled, booking)
     return {"ok": True, "status": "cancelled", "booking": booking_public(booking)}
 
 
