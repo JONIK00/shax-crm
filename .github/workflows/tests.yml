@@ -24,6 +24,7 @@ jobs:
       - name: Run smoke tests against a live server
         run: |
           DATA_DIR=./data_ci ADMIN_PASSWORD=test-pass-123 SECRET_KEY=ci-secret \
+            TELEGRAM_WEBHOOK_SECRET=ci-webhook-secret \
             uvicorn app.main:app --port 8000 &
           SERVER_PID=$!
           for i in $(seq 1 30); do
@@ -33,6 +34,7 @@ jobs:
             sleep 1
           done
           BASE_URL=http://127.0.0.1:8000 ADMIN_PASSWORD=test-pass-123 \
+            TELEGRAM_WEBHOOK_SECRET=ci-webhook-secret \
             python scripts/smoke_test.py
           STATUS=$?
           kill $SERVER_PID 2>/dev/null || true

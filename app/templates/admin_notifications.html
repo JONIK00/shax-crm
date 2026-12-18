@@ -34,7 +34,7 @@
                  placeholder="{{ 'задан — введите новый, чтобы заменить' if settings.TELEGRAM_BOT_TOKEN.set else '123456:ABC-DEF...' }}">
         </label>
         <label class="block text-sm">
-          ID чата мастера (@userinfobot)
+          ID чата мастера (проще: напишите боту /start — привяжется само)
           <input class="inp" name="chat_id" inputmode="numeric"
                  placeholder="{{ settings.TELEGRAM_CHAT_ID.masked if settings.TELEGRAM_CHAT_ID.set else '123456789' }}">
         </label>
@@ -47,6 +47,8 @@
 
       <div class="mt-3 space-y-1 text-xs text-neutral-400">
         <p>Пустое поле = остаётся прежнее значение (или из файла .env).</p>
+        <p>Как привязать уведомления мастеру: с телефона мастера напишите этому боту
+          <b>/start</b> — ID чата заполнится сам (первый /start закрепляет чат). Указать вручную можно через @userinfobot.</p>
         {% if settings.TELEGRAM_BOT_TOKEN.set %}
         <p>Секрет вебхука (для scripts/setup_bot.py):
           <code class="break-all rounded bg-neutral-800 px-1.5 py-0.5 text-neutral-200">{{ webhook_secret }}</code>

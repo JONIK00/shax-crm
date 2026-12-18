@@ -563,17 +563,52 @@ async def api_telegram_webhook(request: Request, db: Session = Depends(get_db)):
                 f"{sch.fmt_time(booking.start_min)}.\nЕсли планы изменятся — напишите /stop.",
             )
             return {"ok": True}
+
+        # Первый /start в личном чате закрепляет этот чат как мастерской:
+        # сюда пойдут новые записи, отмены, сводка дня и напоминания.
+        # Владельцу не нужно искать свой chat_id — просто написать боту.
+        chat_type = (message.get("chat") or {}).get("type", "")
+        became_master = False
+        if chat_type == "private" and not settings_store.get_telegram_chat_id():
+            settings_store.set_setting("TELEGRAM_CHAT_ID", str(chat_id))
+            became_master = True
+            logger.info("Чат %s привязан как мастерский (/start)", chat_id)
+
         base = settings_store.get_public_base_url()
         buttons = [[{"text": "Записаться", "url": f"{base}/widget"}]] if base else None
-        send_message(
-            chat_id,
-            "Привет! Это бот барбершопа «У Шаха».\n"
-            "Запишитесь онлайн — и мы напомним о визите прямо сюда.",
-            buttons=buttons,
-        )
+        if became_master:
+            send_message(
+                chat_id,
+                "Готово — это чат мастера.\n\n"
+                "Сюда будут приходить:\n"
+                "• новые записи\n"
+                "• отмены\n"
+                "• сводка дня в 10:00\n"
+                "• напоминания о визитах\n\n"
+                "Если сообщение пришло по ошибке — скажите администратору, "
+                "он изменит чат в настройках уведомлений.",
+                buttons=buttons,
+            )
+        else:
+            send_message(
+                chat_id,
+                "Привет! Это бот барбершопа «У Шаха».\n"
+                "Запишитесь онлайн — и мы напомним о визите прямо сюда.",
+                buttons=buttons,
+            )
         return {"ok": True}
 
     if command == "/stop":
+        # Чат мастера /stop не отвязывает: иначе одно сообщение могло
+        # отключить все уведомления о записях.
+        master_chat = settings_store.get_telegram_chat_id()
+        if master_chat and str(chat_id) == master_chat:
+            send_message(
+                chat_id,
+                "Это чат мастера — уведомления о записях продолжат приходить.\n"
+                "Отключить их можно только в админке (Уведомления → ID чата мастера).",
+            )
+            return {"ok": True}
         found = db.execute(
             select(Booking).where(Booking.tg_chat_id == chat_id)
         ).scalars().all()

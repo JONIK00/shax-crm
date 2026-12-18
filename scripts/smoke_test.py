@@ -363,6 +363,81 @@ def main():
     if r.status_code == 200:
         check("запись без привязки TG", r.json()["booking"]["telegram_linked"] is False)
 
+    # ---------- 9b. Вебхук с правильным секретом: привязки мастера и клиента ----------
+    wh_secret = os.getenv("TELEGRAM_WEBHOOK_SECRET", "")
+    if wh_secret:
+        H = {"X-Telegram-Bot-Api-Secret-Token": wh_secret}
+
+        # первый /start в личном чате закрепляет чат мастера
+        r = c.post(
+            "/api/telegram/webhook",
+            headers=H,
+            json={"message": {"text": "/start", "chat": {"id": 555000111, "type": "private"}}},
+        )
+        check("вебхук /start 200", r.status_code == 200 and r.json().get("ok") is True)
+        r = c.get("/admin/notifications")
+        check("первый /start привязал чат мастера", 'placeholder="555000111"' in r.text)
+
+        # повторный /start от другого человека чат не перехватывает
+        c.post(
+            "/api/telegram/webhook",
+            headers=H,
+            json={"message": {"text": "/start", "chat": {"id": 222333444, "type": "private"}}},
+        )
+        r = c.get("/admin/notifications")
+        check("повторный /start не меняет чат мастера", 'placeholder="555000111"' in r.text)
+
+        # /start из группового чата мастером не становится
+        c.post(
+            "/api/telegram/webhook",
+            headers=H,
+            json={"message": {"text": "/start", "chat": {"id": -100999, "type": "group"}}},
+        )
+        r = c.get("/admin/notifications")
+        check("групповой /start не привязал мастера", 'placeholder="555000111"' in r.text)
+
+        # /stop от мастера не отвязывает уведомления о записях
+        r = c.post(
+            "/api/telegram/webhook",
+            headers=H,
+            json={"message": {"text": "/stop", "chat": {"id": 555000111, "type": "private"}}},
+        )
+        check("вебхук /stop мастера 200", r.status_code == 200)
+        r = c.get("/admin/notifications")
+        check("/stop мастера не отвязал чат", 'placeholder="555000111"' in r.text)
+
+        # /start с кодом записи привязывает клиента
+        r = c.post("/api/bookings", json=dict(payload, time="18:30", name="Клиент Тг"))
+        check("запись для привязки клиента создана", r.status_code == 200, r.text[:150])
+        ctok = r.json().get("token", "")
+        r = c.post(
+            "/api/telegram/webhook",
+            headers=H,
+            json={"message": {"text": f"/start {ctok}", "chat": {"id": 777, "type": "private"}}},
+        )
+        check("вебхук /start с кодом 200", r.status_code == 200)
+        r = c.get(f"/api/bookings/{ctok}")
+        check("клиент привязан по коду записи", r.json().get("booking", {}).get("telegram_linked") is True)
+
+        # /stop от клиента отвязывает его напоминания
+        c.post(
+            "/api/telegram/webhook",
+            headers=H,
+            json={"message": {"text": "/stop", "chat": {"id": 777, "type": "private"}}},
+        )
+        r = c.get(f"/api/bookings/{ctok}")
+        check("/stop отвязал клиента", r.json().get("booking", {}).get("telegram_linked") is False)
+
+        # /start с несуществующим кодом не падает
+        r = c.post(
+            "/api/telegram/webhook",
+            headers=H,
+            json={"message": {"text": "/start nosuchtoken999", "chat": {"id": 778, "type": "private"}}},
+        )
+        check("вебхук с чужим кодом 200", r.status_code == 200)
+    else:
+        print("  ...  вебхук с секретом не проверялся (TELEGRAM_WEBHOOK_SECRET не задан)")
+
     # /api/services отдаёт мета (push/бот)
     r = c.get("/api/services")
     meta = r.json().get("meta", {})
