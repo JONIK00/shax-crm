@@ -494,6 +494,54 @@ jonik00-stal-barbershop-…twc1.net  jonik00-shax-crm-…twc1.net
 
 ---
 
+## Сайт на том же сервере (VPS)
+
+Сайт барбершопа — статика, его может раздавать тот же Caddy, что проксирует CRM.
+Один сервер на всю связку: сайт, виджет записи, админка, бот.
+
+Пути не пересекаются: сайт занимает корень `/` (плюс `_next/`, `images/` и свои
+файлы), CRM — `/widget`, `/admin`, `/api`, `/booking`, `/static` и PWA-файлы.
+
+**1. Выложить сборку сайта** (ветка `static` репозитория сайта собирается
+GitHub Actions автоматически при каждом пуш в main):
+
+```bash
+cd /opt/shax-crm
+sudo bash scripts/deploy_site.sh     # скачает сборку в /opt/site
+```
+
+**2. Caddyfile** (`/etc/caddy/Caddyfile`) — CRM-пути проксируются,
+остальное отдаётся из `/opt/site`:
+
+```caddyfile
+201-50-96-170.sslip.io {
+        encode zstd gzip
+
+        # Всё, что слушает FastAPI (127.0.0.1:8000)
+        @crm path /healthz /api/* /widget /booking/* /admin /admin/* /static/* /sw.js /manifest.webmanifest /manifest-admin.webmanifest /offline.html /icons/* /apple-touch-icon.png /logo.svg
+        handle @crm {
+                reverse_proxy 127.0.0.1:8000
+        }
+
+        # Статика сайта
+        handle {
+                root * /opt/site
+                try_files {path} /index.html
+                file_server
+                @next path /_next/*
+                header @next Cache-Control "public, max-age=31536000, immutable"
+        }
+}
+```
+
+Затем `sudo systemctl reload caddy`.
+
+**3. Обновление сайта** после правок: просто закоммитьте в main сайта —
+GitHub Actions пересоберёт ветку `static`, затем на сервере повторите
+`sudo bash scripts/deploy_site.sh`.
+
+---
+
 ## Частые проблемы
 
 | Симптом | Причина и решение |
