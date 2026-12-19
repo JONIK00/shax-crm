@@ -536,6 +536,16 @@ sudo bash scripts/deploy_site.sh     # скачает сборку в /opt/site
 
 Затем `sudo systemctl reload caddy`.
 
+**Vendor-скрипты.** Tailwind, Alpine.js и telegram-web-app.js раздаются локально
+из `app/static/vendor/` (зарубежные CDN у российских провайдеров могут зависать
+на ~20 секунд). Обновление при необходимости:
+
+```bash
+curl -fsSL -o app/static/vendor/tailwind.js https://cdn.tailwindcss.com/3.4.16
+curl -fsSL -o app/static/vendor/alpinejs.min.js https://cdn.jsdelivr.net/npm/alpinejs@3.14.9/dist/cdn.min.js
+curl -fsSL -o app/static/vendor/telegram-web-app.js https://telegram.org/js/telegram-web-app.js
+```
+
 **3. Обновление сайта** после правок: просто закоммитьте в main сайта —
 GitHub Actions пересоберёт ветку `static`, затем на сервере повторите
 `sudo bash scripts/deploy_site.sh`.
@@ -552,6 +562,7 @@ GitHub Actions пересоберёт ветку `static`, затем на се�
 | Порт 8000 занят | Запустите на другом: `--port 8001` |
 | Админка не пускает | Проверьте `ADMIN_PASSWORD` в `.env` и перезапустите сервер (правки `.env` без перезапуска не подхватываются) |
 | `git clone` просит логин и пароль | Репозиторий приватный — войдите в свой аккаунт GitHub в открывшемся окне |
+| Виджет/админка грузится ~20 секунд | Зарубежные CDN (tailwind, alpine, telegram.org) душатся провайдером. Скрипты уже лежат локально в `app/static/vendor/` — проверьте, что на сервере свежая версия: `git pull` и `sudo systemctl restart shax-crm` |
 | Записи пропали после перезапуска | Проверьте, что запускаете из папки проекта и `DATA_DIR` указывает на один и тот же каталог |
 
 ---

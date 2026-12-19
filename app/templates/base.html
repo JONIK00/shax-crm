@@ -13,8 +13,10 @@
   <meta name="theme-color" content="#0a0a0a">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
+  <!-- Локальные копии CDN-скриптов (tailwind/alpine): зарубежные CDN у российских
+       провайдеров могут зависать на ~20 секунд до таймаута. Обновление — см. TUTORIAL. -->
+  <script src="/static/vendor/tailwind.js"></script>
+  <script defer src="/static/vendor/alpinejs.min.js"></script>
   <script defer src="/static/push.js"></script>
   <style>
     [x-cloak] { display: none !important; }
