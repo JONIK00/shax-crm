@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # ============================================================================
 # CRM «У Шаха» — НАТИВНЫЙ запуск на слабом VPS (без Docker).
-# Для серверов с 0,5 ГБ RAM / HDD / 10 ГБ диска (RuVDS «Старт» и подобных).
+# Для серверов с 0,5-0,6 ГБ RAM: Sprintbox «Студент» (1 ядро / 0,6 ГБ RAM /
+# 7 ГБ NVMe), RuVDS «Старт» (0,5 ГБ RAM / HDD) и подобных.
+# Бережёт диск (хватит и 7 ГБ): пакеты без recommends, pip без кэша,
+# apt-кэш и списки пакетов удаляются, журнал systemd ограничен 100 МБ.
 # Запускать ИЗ КОРНЯ репозитория:
 #
 #   sudo bash scripts/server_setup_native.sh                  # всё автоматически
@@ -25,13 +28,19 @@ set -euo pipefail
 ADMIN_PASSWORD_ARG=""
 DOMAIN_ARG=""
 DRY_RUN=0
+# Позиционные аргументы: [пароль_админки] [домен].
+# Пустая строка тоже занимает позицию (bash-спец: -z не отличает «ещё не задан»
+# от «задан пустым»), поэтому считаем позиции флагом, а не -z.
+ARG_POS=0
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=1 ;;
     *)
-      if [ -z "$ADMIN_PASSWORD_ARG" ]; then ADMIN_PASSWORD_ARG="$arg"
-      elif [ -z "$DOMAIN_ARG" ]; then DOMAIN_ARG="$arg"
-      fi
+      ARG_POS=$((ARG_POS + 1))
+      case "$ARG_POS" in
+        1) ADMIN_PASSWORD_ARG="$arg" ;;
+        2) DOMAIN_ARG="$arg" ;;
+      esac
       ;;
   esac
 done
@@ -101,6 +110,15 @@ set_env PUBLIC_BASE_URL "https://$DOMAIN"
 # --- 3. Зависимости системы и venv ----------------------------------------------
 VENV="$ROOT/venv"
 if [ "$DRY_RUN" -eq 0 ]; then
+  # Журнал systemd не должен съесть диск: ограничиваем 100 МБ раз и навсегда.
+  if [ ! -f /etc/systemd/journald.conf.d/99-shax-size.conf ]; then
+    say "Ограничиваю журнал systemd 100 МБ…"
+    mkdir -p /etc/systemd/journald.conf.d
+    printf '[Journal]\nSystemMaxUse=100M\n' > /etc/systemd/journald.conf.d/99-shax-size.conf
+    systemctl restart systemd-journald 2>/dev/null || true
+  fi
+  journalctl --vacuum-size=100M >/dev/null 2>&1 || true
+
   if [ "$(swapon --show 2>/dev/null | wc -l)" -eq 0 ] && [ ! -f /swapfile ]; then
     say "Добавляю 1 ГБ swap…"
     fallocate -l 1G /swapfile 2>/dev/null || dd if=/dev/zero of=/swapfile bs=1M count=1024 status=none
@@ -109,15 +127,24 @@ if [ "$DRY_RUN" -eq 0 ]; then
   fi
   timedatectl set-timezone Europe/Moscow 2>/dev/null || true
 
-  say "Ставлю системные пакеты (python3-venv)…"
+  FREE_MB="$(df -Pm / | awk 'NR==2 {print $4}')"
+  if [ "${FREE_MB:-0}" -lt 1500 ]; then
+    die "Мало места на диске: свободно ${FREE_MB:-?} МБ, нужно от 1,5 ГБ"
+  fi
+
+  say "Ставлю системные пакеты (python3-venv, без лишних рекомендаций)…"
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq
-  apt-get install -y -qq python3-venv python3 python3-pip curl ca-certificates >/dev/null
+  # python3-pip не нужен: у venv свой pip; --no-install-recommends экономит сотни МБ
+  apt-get install -y -qq --no-install-recommends python3-venv python3 curl ca-certificates >/dev/null
+  # Чистим за apt: кэш .deb и списки пакетов.
+  apt-get clean
+  rm -rf /var/lib/apt/lists/*
 
   say "Создаю виртуальное окружение и ставлю зависимости (2-5 минут на HDD)…"
   python3 -m venv "$VENV"
-  "$VENV/bin/pip" install -q --upgrade pip
-  "$VENV/bin/pip" install -q -r requirements.txt
+  "$VENV/bin/pip" install -q --no-cache-dir --upgrade pip
+  "$VENV/bin/pip" install -q --no-cache-dir -r requirements.txt
 fi
 
 # --- 4. systemd-сервис shax-crm ---------------------------------------------------
@@ -170,10 +197,10 @@ else
   say "Ставлю Caddy (HTTPS с авто-сертификатами)…"
   export DEBIAN_FRONTEND=noninteractive
   install_caddy_apt() {
-    apt-get install -y -qq debian-keyring debian-archive-keyring apt-transport-https curl gnupg >/dev/null 2>&1
+    apt-get install -y -qq --no-install-recommends debian-keyring debian-archive-keyring apt-transport-https curl gnupg >/dev/null 2>&1
     curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --batch --yes --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg 2>/dev/null
     curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' > /etc/apt/sources.list.d/caddy-stable.list
-    apt-get update -qq && apt-get install -y -qq caddy >/dev/null
+    apt-get update -qq && apt-get install -y -qq --no-install-recommends caddy >/dev/null
   }
   install_caddy_static() {
     say "Репозиторий недоступен — ставлю статический бинарник Caddy…"
@@ -187,6 +214,9 @@ else
   if ! install_caddy_apt; then
     install_caddy_static || die "Не удалось установить Caddy. Поставьте вручную по caddyserver.com/docs/install"
   fi
+  apt-get clean
+  rm -rf /var/lib/apt/lists/*
+  apt-get autoremove -y -qq >/dev/null 2>&1 || true
   mkdir -p /etc/caddy
   printf '%s\n' "$CADDYFILE" > /etc/caddy/Caddyfile
   systemctl enable --now caddy 2>/dev/null || true
@@ -217,6 +247,7 @@ printf '  Виджет для сайта: https://%s/widget\n' "$DOMAIN"
 if [ -n "$PRINT_PW" ]; then
   printf '  Пароль админки:   \033[1;33m%s\033[0m  (сохраните! он в .env)\n' "$PRINT_PW"
 fi
+printf '  Диск:             %s\n' "$(df -Ph / | awk 'NR==2 {print "занято "$3" из "$2", свободно "$4" ("$5")"}')"
 printf '\n'
 printf '  База и бэкапы:    ./data и ./data/backups (ежедневно в 03:00 МСК)\n'
 printf '  Статус:           systemctl status shax-crm\n'
