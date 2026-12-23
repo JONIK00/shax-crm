@@ -77,6 +77,7 @@ def main() -> int:
         "commands": [
             {"command": "start", "description": "Включить напоминания о записи"},
             {"command": "stop", "description": "Отключить напоминания"},
+            {"command": "day", "description": "Расписание мастера (панель без пароля)"},
         ]
     })
 

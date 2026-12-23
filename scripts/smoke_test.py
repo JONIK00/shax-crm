@@ -3,9 +3,13 @@
 
 BASE_URL=http://127.0.0.1:8000 ADMIN_PASSWORD=test-pass-123 python scripts/smoke_test.py
 """
+import hashlib
+import hmac
+import json
 import os
 import re
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
@@ -13,6 +17,7 @@ import httpx
 
 BASE = os.getenv("BASE_URL", "http://127.0.0.1:8000")
 PW = os.getenv("ADMIN_PASSWORD", "test-pass-123")
+COOKIE = "shax_admin"
 MSK = timezone(timedelta(hours=3))
 
 PASS = 0
@@ -471,6 +476,67 @@ def main():
         check("вебхук с чужим кодом 200", r.status_code == 200)
     else:
         print("  ...  вебхук с секретом не проверялся (TELEGRAM_WEBHOOK_SECRET не задан)")
+
+    # ---------- 9c. Вход мастера из Telegram: /admin/mini-auth ----------
+    bot_token = os.getenv("TELEGRAM_BOT_TOKEN", "")
+    if wh_secret and bot_token:
+        # отдельный «мастер панели»: свой код -> /link -> вход по initData
+        PANEL_MASTER = 777000999
+        code_p = gen_link_code()
+        c.post("/api/telegram/webhook", headers=H,
+               json={"message": {"text": f"/link {code_p}", "chat": {"id": PANEL_MASTER, "type": "private"}}})
+        check("привязка мастера панели", master_bound(PANEL_MASTER))
+
+        def signed_init_data(user_id: int) -> str:
+            from urllib.parse import urlencode
+            user = json.dumps({"id": user_id, "first_name": "Шах", "username": "shah"})
+            params = {
+                "auth_date": str(int(time.time())),
+                "query_id": "AAFtest",
+                "user": user,
+            }
+            dcs = "\n".join(f"{k}={v}" for k, v in sorted(params.items()))
+            secret = hmac.new(b"WebAppData", bot_token.encode(), hashlib.sha256).digest()
+            h = hmac.new(secret, dcs.encode(), hashlib.sha256).hexdigest()
+            return urlencode(params) + "&hash=" + h
+
+        # страница-заглушка открывается без пароля
+        r = c.get("/admin/mini")
+        check("мини-вход: страница доступна", r.status_code == 200 and "Панель мастера" in r.text)
+
+        # /day: мастеру кнопка, чужому — отказ
+        r = c.post(
+            "/api/telegram/webhook",
+            headers=H,
+            json={"message": {"text": "/day", "chat": {"id": MASTER, "type": "private"}}},
+        )
+        check("/day мастеру 200", r.status_code == 200)
+        r = c.post(
+            "/api/telegram/webhook",
+            headers=H,
+            json={"message": {"text": "/day", "chat": {"id": 777, "type": "private"}}},
+        )
+        check("/day чужому 200 (отказ в тексте)", r.status_code == 200)
+
+        # валидная подпись мастера -> cookie админки
+        c2 = httpx.Client(base_url=BASE, timeout=15)
+        r = c2.post("/admin/mini-auth", json={"init_data": signed_init_data(PANEL_MASTER)})
+        check("mini-auth: мастер вошёл", r.status_code == 200, r.text[:150])
+        check("mini-auth: cookie выдана", COOKIE in r.cookies)
+        r = c2.get("/admin/day", follow_redirects=False)
+        check("mini-auth: расписание открылось", r.status_code == 200 and "Расписание" in r.text)
+
+        # подпись валидна, но это не мастер
+        r = c2.post("/admin/mini-auth", json={"init_data": signed_init_data(PANEL_MASTER + 7)})
+        check("mini-auth: чужой не пущен", r.status_code == 403)
+
+        # кривая подпись
+        bad = signed_init_data(PANEL_MASTER)[:-4] + "beef"
+        r = c2.post("/admin/mini-auth", json={"init_data": bad})
+        check("mini-auth: кривая подпись отклонена", r.status_code == 403)
+        c2.close()
+    else:
+        print("  ...  mini-auth не проверялся (нужны TELEGRAM_WEBHOOK_SECRET и TELEGRAM_BOT_TOKEN)")
 
     # /api/services отдаёт мета (push/бот)
     r = c.get("/api/services")

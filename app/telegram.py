@@ -31,7 +31,9 @@ def _token() -> str:
 
 def send_message(chat_id: str | int, text: str, buttons: list[dict] | None = None) -> bool:
     """Отправка сообщения в произвольный чат. buttons — inline-клавиатура:
-    [[{"text": "...", "url": "..."}], ...]. Возвращает True при успехе."""
+    [[{"text": "...", "url": "..."}], ...]. Кнопка Mini App — флаг web_app:
+    {"text": "Открыть", "url": "https://...", "web_app": True}
+    (web_app-кнопки работают только в личных чатах)."""
     token = _token()
     if not token or not chat_id:
         return False
@@ -42,7 +44,17 @@ def send_message(chat_id: str | int, text: str, buttons: list[dict] | None = Non
         "disable_web_page_preview": True,
     }
     if buttons:
-        payload["reply_markup"] = {"inline_keyboard": buttons}
+        kb = []
+        for row in buttons:
+            kb_row = []
+            for b in row:
+                btn = dict(b)
+                if btn.pop("web_app", False):
+                    kb_row.append({"text": btn["text"], "web_app": {"url": btn["url"]}})
+                else:
+                    kb_row.append(btn)
+            kb.append(kb_row)
+        payload["reply_markup"] = {"inline_keyboard": kb}
     try:
         resp = httpx.post(f"{_BASE}/bot{token}/sendMessage", json=payload, timeout=10)
         if resp.status_code != 200:
@@ -120,17 +132,25 @@ def _booking_buttons(b: Booking) -> list[list[dict]]:
 # Мастеру
 # ----------------------------------------------------------------------------
 
-def _send_master(text: str) -> None:
+def _send_master(text: str, day=None) -> None:
+    """Сообщение мастеру. day (datetime.date) добавляет кнопку «Открыть этот
+    день» — расписание открывается как Mini App без пароля."""
     chat_id = settings_store.get_telegram_chat_id()
     if not chat_id:
         logger.info("TELEGRAM_CHAT_ID не задан — уведомление мастеру пропущено")
         return
-    send_message(chat_id, text)
+    buttons = None
+    base = settings_store.get_public_base_url()
+    if base and day is not None:
+        buttons = [[
+            {"text": "Открыть этот день", "url": f"{base}/admin/mini?date={day.isoformat()}", "web_app": True}
+        ]]
+    send_message(chat_id, text, buttons=buttons)
 
 
 def notify_booking_created(b: Booking, source: str = "online") -> None:
     title = "Новая запись" if source == "online" else "Новая запись (добавлена администратором)"
-    _send_master(f"{title}\n\n{_booking_text(b)}")
+    _send_master(f"{title}\n\n{_booking_text(b)}", day=b.date)
 
 
 def notify_booking_cancelled(b: Booking, by_admin: bool = False) -> None:

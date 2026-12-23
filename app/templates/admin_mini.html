@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block title %}Панель мастера — У Шаха{% endblock %}
+{% block body %}
+<div class="flex min-h-screen items-center justify-center px-6" x-data="miniLogin()">
+  <div class="w-full max-w-sm text-center">
+    <img src="/logo.svg" class="mx-auto h-16 w-16" alt="Логотип «У Шаха»">
+    <h1 class="mt-4 text-xl font-black tracking-tight">Панель мастера</h1>
+    <p class="mt-2 text-sm text-neutral-400" x-show="status" x-text="status"></p>
+
+    <div x-show="busy" x-cloak class="mx-auto mt-6 h-8 w-8 animate-spin rounded-full border-2 border-neutral-700 border-t-amber-400"></div>
+
+    <div x-show="error" x-cloak class="mt-6 rounded-2xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-left">
+      <p class="text-sm text-rose-200" x-text="error"></p>
+      <p class="mt-2 text-xs text-neutral-400">
+        Откройте бота «У Шаха» в Telegram и отправьте команду /day —
+        панель откроется кнопкой оттуда.
+      </p>
+    </div>
+  </div>
+</div>
+
+<script>
+function miniLogin() {
+  return {
+    status: 'Проверяем Telegram…',
+    busy: true,
+    error: '',
+
+    async init() {
+      const wa = window.Telegram && window.Telegram.WebApp;
+      if (!wa || !wa.initData) {
+        this.busy = false;
+        this.status = '';
+        this.error = 'Эту страницу нужно открывать из Telegram.';
+        return;
+      }
+      this.status = 'Входим в панель…';
+      try {
+        const r = await fetch('/admin/mini-auth', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ init_data: wa.initData }),
+        });
+        if (r.ok) {
+          this.status = 'Готово, открываем расписание…';
+          location.replace('/admin/day' + location.search);
+          return;
+        }
+        const d = await r.json().catch(() => ({}));
+        this.error = d.detail || 'Не удалось войти.';
+      } catch (e) {
+        this.error = 'Проблема с сетью — попробуйте ещё раз.';
+      }
+      this.status = '';
+      this.busy = false;
+    },
+  };
+}
+</script>
+{% endblock %}

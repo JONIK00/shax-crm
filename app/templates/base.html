@@ -16,6 +16,7 @@
   <!-- Локальные копии CDN-скриптов (tailwind/alpine): зарубежные CDN у российских
        провайдеров могут зависать на ~20 секунд до таймаута. Обновление — см. TUTORIAL. -->
   <script src="/static/vendor/tailwind.js"></script>
+  <script src="/static/vendor/telegram-web-app.js"></script>
   <script defer src="/static/vendor/alpinejs.min.js"></script>
   <script defer src="/static/push.js"></script>
   <style>
@@ -44,6 +45,17 @@
   </style>
 </head>
 <body class="h-full bg-neutral-950 text-neutral-100 antialiased">
+<script>
+  // Оболочка Telegram Mini App: раскрыть на весь экран и покрасить шапку
+  // под тему CRM. Безопасно вне Telegram (нет initData — просто выходим).
+  (function () {
+    var wa = window.Telegram && window.Telegram.WebApp;
+    if (!wa || !wa.initData) return;
+    try { wa.ready(); wa.expand(); } catch (e) {}
+    try { if (wa.setHeaderColor) wa.setHeaderColor('#0a0a0a'); } catch (e) {}
+    try { if (wa.setBackgroundColor) wa.setBackgroundColor('#0a0a0a'); } catch (e) {}
+  })();
+</script>
 {% block body %}{% endblock %}
 </body>
 </html>

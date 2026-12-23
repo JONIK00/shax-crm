@@ -16,7 +16,7 @@ from urllib.parse import quote
 
 from fastapi import BackgroundTasks, Depends, FastAPI, Form, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
@@ -563,6 +563,7 @@ async def api_telegram_webhook(request: Request, db: Session = Depends(get_db)):
     /start <код записи> — привязать чат клиента (напоминания);
     /link <код>         — закрепить этот чат как мастерской
                           (код выдаёт админка: «Уведомления»);
+    /day                — мастеру: кнопка открытия расписания (Mini App);
     /stop               — отвязать клиентские напоминания."""
     secret = settings_store.get_webhook_secret()
     if not secret or request.headers.get("X-Telegram-Bot-Api-Secret-Token") != secret:
@@ -615,6 +616,12 @@ async def api_telegram_webhook(request: Request, db: Session = Depends(get_db)):
         db.delete(row)
         db.commit()
         logger.info("Мастерской чат привязан кодом: %s", chat_id)
+        base = settings_store.get_public_base_url()
+        panel_buttons = (
+            [[{"text": "Открыть расписание", "url": f"{base}/admin/mini", "web_app": True}]]
+            if base
+            else None
+        )
         send_message(
             chat_id,
             "Готово — это чат мастера.\n\n"
@@ -622,7 +629,9 @@ async def api_telegram_webhook(request: Request, db: Session = Depends(get_db)):
             "• новые записи\n"
             "• отмены\n"
             "• сводка дня в 10:00\n"
-            "• напоминания о визитах",
+            "• напоминания о визитах\n\n"
+            "Расписание теперь открывается прямо из Telegram — команда /day.",
+            buttons=panel_buttons,
         )
         return {"ok": True}
 
@@ -651,6 +660,22 @@ async def api_telegram_webhook(request: Request, db: Session = Depends(get_db)):
             "Привет! Это бот барбершопа «У Шаха».\n"
             "Запишитесь онлайн — и мы напомним о визите прямо сюда.",
             buttons=buttons,
+        )
+        return {"ok": True}
+
+    if command == "/day":
+        master_chat = settings_store.get_telegram_chat_id()
+        if not master_chat or str(chat_id) != str(master_chat):
+            send_message(chat_id, "Эта команда только для мастера барбершопа.")
+            return {"ok": True}
+        base = settings_store.get_public_base_url()
+        if not base:
+            send_message(chat_id, "Публичный адрес CRM ещё не задан (админка → «Уведомления»).")
+            return {"ok": True}
+        send_message(
+            chat_id,
+            "Панель мастера: расписание, услуги и уведомления — без пароля.",
+            buttons=[[{"text": "Открыть расписание", "url": f"{base}/admin/mini", "web_app": True}]],
         )
         return {"ok": True}
 
@@ -1232,3 +1257,38 @@ def admin_notifications_vapid(request: Request):
     settings_store.set_setting("VAPID_PUBLIC_KEY", public)
     settings_store.set_setting("VAPID_PRIVATE_KEY", private)
     return _notif_redirect("VAPID-ключи сгенерированы — Web Push включён. Старые подписки устареют, включите уведомления заново.")
+
+
+# ----------------------------------------------------------------------------
+# Вход мастера в админку из Telegram (Mini App, без пароля)
+# ----------------------------------------------------------------------------
+
+@app.get("/admin/mini", response_class=HTMLResponse)
+def admin_mini(request: Request):
+    """Заглушка-вход для Mini App: авторизует мастера по initData (подпись
+    Telegram) и отправляет в расписание. Открывается кнопкой из бота (/day)."""
+    return templates.TemplateResponse(request, "admin_mini.html", {})
+
+
+class MiniAuthIn(BaseModel):
+    init_data: str
+
+
+@app.post("/admin/mini-auth")
+def admin_mini_auth(payload: MiniAuthIn, request: Request):
+    """Пускает в админку без пароля, если initData подписан ботом и
+    пользователь — привязанный мастер (TELEGRAM_CHAT_ID)."""
+    token = settings_store.get_telegram_token()
+    if not token:
+        raise HTTPException(status_code=403, detail="Бот ещё не настроен (админка → «Уведомления»).")
+    data = validate_init_data(payload.init_data, token)
+    user = mini_app_user(data or {})
+    master = settings_store.get_telegram_chat_id()
+    logger.info("mini-auth: user=%r master=%r", (user or {}).get("id"), master)
+    if not user or not master or str(user["id"]) != str(master):
+        raise HTTPException(status_code=403, detail="Это панель мастера барбершопа.")
+    response = JSONResponse({"ok": True})
+    response.set_cookie(
+        COOKIE_NAME, session_value(), httponly=True, samesite="lax", max_age=60 * 60 * 24 * 30
+    )
+    return response
