@@ -72,6 +72,23 @@
         {% endif %}
       </div>
 
+      <!-- Встроенные команды и кнопка меню бота -->
+      <div class="mt-4 rounded-xl border border-neutral-800 bg-neutral-900/60 p-3">
+        <div class="flex items-center justify-between">
+          <h2 class="text-sm font-bold">Меню бота в Telegram</h2>
+          <span class="badge badge-confirmed">команды + кнопки</span>
+        </div>
+        <p class="mt-1 text-xs text-neutral-400">
+          Клиентам при нажатии «/» доступны команды <b>/start</b>, <b>/help</b>, <b>/stop</b>,
+          а кнопка меню слева от поля ввода открывает запись (Mini App).
+          Чату мастера — команды <b>/day</b>, <b>/start</b>, <b>/link</b> и кнопка «Расписание».
+          Обновляется само; эта кнопка — принудительно (например, после смены адреса).
+        </p>
+        <form method="post" action="/admin/notifications/botmenu" class="mt-2">
+          <button type="submit" class="btn w-full">Обновить меню бота</button>
+        </form>
+      </div>
+
       <div class="mt-3 space-y-1 text-xs text-neutral-400">
         <p>Пустое поле = остаётся прежнее значение (или из файла .env).</p>
         <p>ID чата вручную — запасной способ (@userinfobot покажет ваш ID); для группы — отрицательное число.</p>

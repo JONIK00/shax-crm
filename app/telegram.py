@@ -24,16 +24,59 @@ logger = logging.getLogger("shax.telegram")
 _BASE = "https://api.telegram.org"
 _bot_username_cache: dict[str, tuple[str, float]] = {}  # token -> (username, ts)
 
+# Карточка барбершопа для приветствия бота (синхронизирована с сайтом)
+SHOP = {
+    "name": "У Шаха",
+    "tagline": "Стрижки с характером.",
+    "city": "Москва",
+    "address": "ул. Михайлова, 39",
+    "hours": "11:00–20:30",
+    "phone": "+7 925 038-75-74",
+    "map_url": "https://yandex.ru/maps/?text=%D0%9C%D0%BE%D1%81%D0%BA%D0%B2%D0%B0%2C%20%D1%83%D0%BB%D0%B8%D1%86%D0%B0%20%D0%9C%D0%B8%D1%85%D0%B0%D0%B9%D0%BB%D0%BE%D0%B2%D0%B0%2C%2039",
+    "photo_path": "/static/img/master-shah.jpg",
+}
+
 
 def _token() -> str:
     return settings_store.get_telegram_token()
 
 
-def send_message(chat_id: str | int, text: str, buttons: list[dict] | None = None) -> bool:
-    """Отправка сообщения в произвольный чат. buttons — inline-клавиатура:
-    [[{"text": "...", "url": "..."}], ...]. Кнопка Mini App — флаг web_app:
+def _build_keyboard(buttons: list[list[dict]] | None) -> list[list[dict]]:
+    """Inline-клавиатура из наших кнопок. Кнопка Mini App — флаг web_app:
     {"text": "Открыть", "url": "https://...", "web_app": True}
     (web_app-кнопки работают только в личных чатах)."""
+    kb: list[list[dict]] = []
+    for row in buttons or []:
+        kb_row = []
+        for b in row:
+            btn = dict(b)
+            if btn.pop("web_app", False):
+                kb_row.append({"text": btn["text"], "web_app": {"url": btn["url"]}})
+            else:
+                kb_row.append(btn)
+        kb.append(kb_row)
+    return kb
+
+
+def _api_call(method: str, payload: dict) -> bool:
+    """POST в Bot API; True при 200. Ошибки логируются, не бросаются."""
+    token = _token()
+    if not token:
+        return False
+    try:
+        resp = httpx.post(f"{_BASE}/bot{token}/{method}", json=payload, timeout=15)
+        if resp.status_code != 200:
+            logger.warning("%s ответил %s: %s", method, resp.status_code, resp.text[:200])
+            return False
+        return True
+    except Exception as exc:
+        logger.warning("%s не удался: %s", method, exc)
+        return False
+
+
+def send_message(chat_id: str | int, text: str, buttons: list[dict] | None = None) -> bool:
+    """Отправка сообщения в произвольный чат. buttons — inline-клавиатура
+    (формат см. _build_keyboard)."""
     token = _token()
     if not token or not chat_id:
         return False
@@ -43,17 +86,8 @@ def send_message(chat_id: str | int, text: str, buttons: list[dict] | None = Non
         "parse_mode": "HTML",
         "disable_web_page_preview": True,
     }
-    if buttons:
-        kb = []
-        for row in buttons:
-            kb_row = []
-            for b in row:
-                btn = dict(b)
-                if btn.pop("web_app", False):
-                    kb_row.append({"text": btn["text"], "web_app": {"url": btn["url"]}})
-                else:
-                    kb_row.append(btn)
-            kb.append(kb_row)
+    kb = _build_keyboard(buttons)
+    if kb:
         payload["reply_markup"] = {"inline_keyboard": kb}
     try:
         resp = httpx.post(f"{_BASE}/bot{token}/sendMessage", json=payload, timeout=10)
@@ -64,6 +98,23 @@ def send_message(chat_id: str | int, text: str, buttons: list[dict] | None = Non
     except Exception as exc:  # сеть/таймаут не должны ломать запись
         logger.warning("Не удалось отправить Telegram-сообщение: %s", exc)
         return False
+
+
+def send_photo(chat_id: str | int, photo_url: str, caption: str, buttons: list[dict] | None = None) -> bool:
+    """Фото с подписью (HTML, до 1024 символов) и inline-клавиатурой."""
+    token = _token()
+    if not token or not chat_id:
+        return False
+    payload: dict = {
+        "chat_id": chat_id,
+        "photo": photo_url,
+        "caption": caption[:1024],
+        "parse_mode": "HTML",
+    }
+    kb = _build_keyboard(buttons)
+    if kb:
+        payload["reply_markup"] = {"inline_keyboard": kb}
+    return _api_call("sendPhoto", payload)
 
 
 def get_bot_username() -> str:
@@ -96,6 +147,164 @@ def check_token(token: str) -> dict:
         return {"ok": False, "username": "", "error": (data.get("description") or "неверный токен")[:200]}
     except Exception as exc:
         return {"ok": False, "username": "", "error": str(exc)[:200]}
+
+
+# ----------------------------------------------------------------------------
+# Встроенные команды и кнопка меню (setMyCommands / setChatMenuButton)
+# ----------------------------------------------------------------------------
+
+CLIENT_COMMANDS = [
+    {"command": "start", "description": "записаться в барбершоп"},
+    {"command": "help", "description": "что умеет бот"},
+    {"command": "stop", "description": "отключить напоминания"},
+]
+
+MASTER_COMMANDS = [
+    {"command": "day", "description": "расписание (Mini App)"},
+    {"command": "start", "description": "меню бота"},
+    {"command": "link", "description": "привязка чата кодом из CRM"},
+]
+
+
+def set_bot_ui() -> dict:
+    """Зарегистрировать встроенные команды и кнопку меню бота.
+
+    - всем: команды /start /help /stop + кнопка меню «Записаться» (Mini App);
+    - чату мастера: команды /day /start /link + кнопка меню «Расписание».
+
+    Идемпотентно: вызывается при старте, после сохранения настроек и после
+    /link. Возвращает {метод: ok} для показа результата в админке.
+    """
+    result: dict = {}
+    if not _token():
+        return result
+    base = settings_store.get_public_base_url()
+
+    result["команды"] = _api_call("setMyCommands", {"commands": CLIENT_COMMANDS})
+    result["описание бота"] = _api_call(
+        "setMyDescription",
+        {"description": (
+            f"Барбершоп «{SHOP['name']}» — {SHOP['city']}, {SHOP['address']}. "
+            "Онлайн-запись и напоминания о визите. Нажмите «Записаться» в меню."
+        )},
+    )
+    result["краткое описание"] = _api_call(
+        "setMyShortDescription",
+        {"short_description": f"Онлайн-запись в барбершоп «{SHOP['name']}» и напоминания"},
+    )
+    if base:
+        result["кнопка «Записаться»"] = _api_call(
+            "setChatMenuButton",
+            {"menu_button": {"type": "web_app", "text": "Записаться", "web_app": {"url": f"{base}/widget"}}},
+        )
+
+    master_chat = settings_store.get_telegram_chat_id()
+    if master_chat:
+        result["команды мастера"] = _api_call(
+            "setMyCommands",
+            {"commands": MASTER_COMMANDS, "scope": {"type": "chat", "chat_id": master_chat}},
+        )
+        if base and str(master_chat).lstrip("-").isdigit() and int(master_chat) > 0:
+            result["кнопка «Расписание»"] = _api_call(
+                "setChatMenuButton",
+                {
+                    "chat_id": master_chat,
+                    "menu_button": {
+                        "type": "web_app",
+                        "text": "Расписание",
+                        "web_app": {"url": f"{base}/admin/mini"},
+                    },
+                },
+            )
+    ok = all(result.values()) if result else False
+    logger.info("Меню бота обновлено: %s", result)
+    return {"ok": ok, "parts": result}
+
+
+# ----------------------------------------------------------------------------
+# Экраны /start: карточка барбершопа и меню мастера
+# ----------------------------------------------------------------------------
+
+def master_photo_url() -> str:
+    """Публичный URL фото мастера (или '' если базовый адрес не задан)."""
+    base = settings_store.get_public_base_url()
+    return f"{base}{SHOP['photo_path']}" if base else ""
+
+
+def client_start_caption(services: list[dict] | None = None, limit: int = 5) -> str:
+    """Подпись к фото в /start: карточка барбершопа + популярные услуги.
+
+    services — список словарей {name, price} (можно взять Service.as_dict()).
+    """
+    lines = [
+        f"<b>«{SHOP['name'].upper()}»</b> — мужские стрижки, {SHOP['city']}",
+        f"<i>{SHOP['tagline']}</i>",
+        "",
+        f"📍 {SHOP['address']}",
+        f"🕘 Ежедневно {SHOP['hours']}",
+        f"📞 {SHOP['phone']}",
+    ]
+    if services:
+        lines += ["", "<b>Услуги:</b>"]
+        lines += [f"• {s['name']} — {s['price']} ₽" for s in services[:limit]]
+    lines += [
+        "",
+        "Выбирайте услугу и время кнопкой ниже — подтвердим запись "
+        "и напомним о визите прямо в этот чат.",
+    ]
+    return "\n".join(lines)
+
+
+def client_start_buttons() -> list[list[dict]]:
+    """Кнопки приветствия: запись (Mini App), карта и сайт."""
+    base = settings_store.get_public_base_url()
+    if not base:
+        return []
+    return [
+        [{"text": "✂️ Записаться онлайн", "url": f"{base}/widget", "web_app": True}],
+        [
+            {"text": "📍 Как добраться", "url": SHOP["map_url"]},
+            {"text": "🌐 Сайт", "url": base},
+        ],
+    ]
+
+
+def master_menu_text() -> str:
+    return (
+        f"🛠 <b>Панель мастера «{SHOP['name']}»</b>\n\n"
+        "Что умеет бот:\n"
+        "📅 расписание и записи — кнопкой ниже, без пароля\n"
+        "🔔 новые записи и отмены — сразу в этот чат\n"
+        "📋 сводка дня в 10:00\n"
+        "⏰ напоминания о визитах\n\n"
+        "Команды: /day — расписание, /link КОД — перепривязать этот чат."
+    )
+
+
+def master_menu_buttons() -> list[list[dict]]:
+    base = settings_store.get_public_base_url()
+    if not base:
+        return []
+    return [
+        [{"text": "📅 Открыть расписание", "url": f"{base}/admin/mini", "web_app": True}],
+        [{"text": "⚙️ Полная админка", "url": f"{base}/admin"}],
+    ]
+
+
+def day_buttons(day=None) -> list[list[dict]]:
+    """Кнопки /day: конкретный день (Mini App) и вся панель."""
+    base = settings_store.get_public_base_url()
+    if not base:
+        return []
+    rows = []
+    if day is not None:
+        rows.append([{
+            "text": "📅 Расписание на этот день",
+            "url": f"{base}/admin/mini?date={day.isoformat()}",
+            "web_app": True,
+        }])
+    rows.append([{"text": "🗓 Вся панель", "url": f"{base}/admin/mini", "web_app": True}])
+    return rows
 
 
 # ----------------------------------------------------------------------------

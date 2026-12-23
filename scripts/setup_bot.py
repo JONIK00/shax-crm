@@ -75,18 +75,20 @@ def main() -> int:
     print("\n3) Команды бота:")
     call(args.token, "setMyCommands", {
         "commands": [
-            {"command": "start", "description": "Включить напоминания о записи"},
-            {"command": "stop", "description": "Отключить напоминания"},
-            {"command": "day", "description": "Расписание мастера (панель без пароля)"},
+            {"command": "start", "description": "записаться в барбершоп"},
+            {"command": "help", "description": "что умеет бот"},
+            {"command": "stop", "description": "отключить напоминания"},
         ]
     })
+    print("      (команды мастера /day /start /link сервер добавит сам после /link КОД)")
 
     print("\n4) Описание бота:")
     call(args.token, "setMyDescription", {
-        "description": "Барбершоп «У Шаха»: онлайн-запись и напоминания о визите. Нажмите «Записаться» в меню."
+        "description": "Барбершоп «У Шаха» — Москва, ул. Михайлова, 39. "
+                       "Онлайн-запись и напоминания о визите. Нажмите «Записаться» в меню."
     })
     call(args.token, "setMyShortDescription", {
-        "short_description": "Онлайн-запись к Шаху + напоминания"
+        "short_description": "Онлайн-запись в барбершоп «У Шаха» и напоминания"
     })
 
     print(f"""

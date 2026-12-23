@@ -52,6 +52,41 @@ def parse_mm(s):
 def main():
     c = httpx.Client(base_url=BASE, timeout=20)
 
+    # ---------- 0. Оффлайн-проверки модуля telegram (визуал бота) ----------
+    try:
+        os.environ.setdefault("PUBLIC_BASE_URL", "https://crm.example")
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        from app import telegram as tg
+
+        cap = tg.client_start_caption([
+            {"name": "Мужская стрижка", "price": 1000},
+            {"name": "Моделирование бороды", "price": 800},
+        ])
+        check("caption: карточка с адресом и телефоном", "ул. Михайлова, 39" in cap and "+7 925 038-75-74" in cap)
+        check("caption: услуги с ценами", "Мужская стрижка — 1000 ₽" in cap and "Моделирование бороды — 800 ₽" in cap)
+        check("caption: умещается в лимит подписи фото", len(cap) <= 1024 and len(tg.client_start_caption()) <= 1024)
+        check("caption: без услуг без блока услуг", "Услуги:" not in tg.client_start_caption())
+
+        kb = tg._build_keyboard([[{"text": "Записаться", "url": "https://x/widget", "web_app": True}]])
+        check("клавиатура: web_app-кнопка", kb == [[{"text": "Записаться", "web_app": {"url": "https://x/widget"}}]])
+        check("клавиатура: обычная url-кнопка", tg._build_keyboard([[{"text": "a", "url": "https://b"}]]) == [[{"text": "a", "url": "https://b"}]])
+        check("клавиатура: без кнопок -> []", tg._build_keyboard(None) == [])
+
+        check("команды клиента", [x["command"] for x in tg.CLIENT_COMMANDS] == ["start", "help", "stop"])
+        check("команды мастера", [x["command"] for x in tg.MASTER_COMMANDS] == ["day", "start", "link"])
+        check("описания команд не пустые", all(x["description"] for x in tg.CLIENT_COMMANDS + tg.MASTER_COMMANDS))
+
+        mm = tg.master_menu_text()
+        check("меню мастера: упомянуты /day и /link", "/day" in mm and "/link" in mm)
+        dbtns = tg.day_buttons(datetime(2026, 12, 23).date())
+        check("кнопки /day: день + вся панель", len(dbtns) == 2 and "2026-12-23" in dbtns[0][0]["url"])
+
+        import app
+        photo_file = os.path.join(os.path.dirname(app.__file__), "static", "img", "master-shah.jpg")
+        check("фото мастера лежит в статику", os.path.isfile(photo_file) and os.path.getsize(photo_file) > 10_000)
+    except Exception as exc:  # noqa: BLE001
+        check("модуль telegram импортируется", False, str(exc))
+
     # ---------- 1. Страницы ----------
     r = c.get("/")
     check("GET / 200", r.status_code == 200)
@@ -60,6 +95,9 @@ def main():
     check("GET / без X-Frame-Options", "x-frame-options" not in {k.lower() for k in r.headers})
     r = c.get("/widget?service_id=2")
     check("GET /widget?service_id=2 200", r.status_code == 200)
+
+    r = c.get("/static/img/master-shah.jpg")
+    check("фото мастера отдаётся статикой", r.status_code == 200 and r.headers.get("content-type", "").startswith("image/jpeg"))
 
     r = c.get("/api/services", headers={"Origin": "https://example.com"})
     check("CORS: access-control-allow-origin *", r.headers.get("access-control-allow-origin") == "*")
@@ -429,6 +467,36 @@ def main():
         c.post("/api/telegram/webhook", headers=H,
                json={"message": {"text": "/start", "chat": {"id": 999888777, "type": "private"}}})
         check("чужой /start не меняет чат мастера", master_bound(MASTER))
+
+        # /help отвечает как меню (мастеру — панель, клиентам — визитку)
+        r = c.post(
+            "/api/telegram/webhook",
+            headers=H,
+            json={"message": {"text": "/help", "chat": {"id": 424242, "type": "private"}}},
+        )
+        check("вебхук /help 200", r.status_code == 200 and r.json().get("ok") is True)
+
+        # /start от самого мастера открывает панель мастера (не визитку)
+        r = c.post(
+            "/api/telegram/webhook",
+            headers=H,
+            json={"message": {"text": "/start", "chat": {"id": MASTER, "type": "private"}}},
+        )
+        check("вебхук /start мастера 200", r.status_code == 200)
+
+        # /day мастеру — с датой сегодня
+        r = c.post(
+            "/api/telegram/webhook",
+            headers=H,
+            json={"message": {"text": "/day", "chat": {"id": MASTER, "type": "private"}}},
+        )
+        check("вебхук /day мастера 200", r.status_code == 200)
+
+        # админка: кнопка принудительного обновления меню бота
+        page = c.get("/admin/notifications").text
+        check("страница уведомлений: блок меню бота", "Обновить меню бота" in page and "/admin/notifications/botmenu" in page)
+        rr = c.post("/admin/notifications/botmenu", follow_redirects=False)
+        check("POST /admin/notifications/botmenu 303", rr.status_code == 303)
 
         # /stop от мастера не отвязывает уведомления о записях
         r = c.post(

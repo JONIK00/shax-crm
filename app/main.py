@@ -35,12 +35,20 @@ from .models import AppSetting, Booking, PushSubscription, Service, TimeOff
 from .seed import seed_services
 from .telegram import (
     check_token,
+    client_start_buttons,
+    client_start_caption,
+    day_buttons,
     get_bot_username,
+    master_menu_buttons,
+    master_menu_text,
+    master_photo_url,
     notify_booking_cancelled,
     notify_booking_created,
     notify_client_cancelled,
     notify_client_created,
     send_message,
+    send_photo,
+    set_bot_ui,
 )
 from .tg_mini import mini_app_user, validate_init_data
 
@@ -149,6 +157,11 @@ async def lifespan(app: FastAPI):
             logger.info("Загружено услуг по умолчанию: %d", created)
     if not ADMIN_PASSWORD:
         logger.warning("ADMIN_PASSWORD не задан — вход в админ-панель недоступен")
+    # встроенные команды и кнопка меню бота (идемпотентно, в фоне)
+    try:
+        await asyncio.to_thread(set_bot_ui)
+    except Exception as exc:
+        logger.warning("Не удалось обновить меню бота при старте: %s", exc)
     reminder_task = asyncio.create_task(reminders_mod.loop())
     yield
     reminder_task.cancel()
@@ -618,7 +631,7 @@ async def api_telegram_webhook(request: Request, db: Session = Depends(get_db)):
         logger.info("Мастерской чат привязан кодом: %s", chat_id)
         base = settings_store.get_public_base_url()
         panel_buttons = (
-            [[{"text": "Открыть расписание", "url": f"{base}/admin/mini", "web_app": True}]]
+            [[{"text": "📅 Открыть расписание", "url": f"{base}/admin/mini", "web_app": True}]]
             if base
             else None
         )
@@ -626,17 +639,18 @@ async def api_telegram_webhook(request: Request, db: Session = Depends(get_db)):
             chat_id,
             "Готово — это чат мастера.\n\n"
             "Сюда будут приходить:\n"
-            "• новые записи\n"
-            "• отмены\n"
-            "• сводка дня в 10:00\n"
-            "• напоминания о визитах\n\n"
-            "Расписание теперь открывается прямо из Telegram — команда /day.",
+            "🔔 новые записи и отмены\n"
+            "📋 сводка дня в 10:00\n"
+            "⏰ напоминания о визитах\n\n"
+            "Расписание — командой /day или кнопкой «Расписание» слева от поля ввода.",
             buttons=panel_buttons,
         )
+        # обновить встроенные команды и кнопку меню для этого чата (в фоне)
+        threading.Thread(target=set_bot_ui, daemon=True).start()
         return {"ok": True}
 
-    if command == "/start":
-        if payload:
+    if command in ("/start", "/help"):
+        if command == "/start" and payload:
             booking = (
                 db.execute(select(Booking).where(Booking.token == payload)).scalar_one_or_none()
             )
@@ -653,14 +667,25 @@ async def api_telegram_webhook(request: Request, db: Session = Depends(get_db)):
             )
             return {"ok": True}
 
-        base = settings_store.get_public_base_url()
-        buttons = [[{"text": "Записаться", "url": f"{base}/widget"}]] if base else None
-        send_message(
-            chat_id,
-            "Привет! Это бот барбершопа «У Шаха».\n"
-            "Запишитесь онлайн — и мы напомним о визите прямо сюда.",
-            buttons=buttons,
-        )
+        # /start от мастера открывает панель мастера, от остальных — визитку
+        master_chat = settings_store.get_telegram_chat_id()
+        if master_chat and str(chat_id) == str(master_chat):
+            send_message(chat_id, master_menu_text(), buttons=master_menu_buttons() or None)
+            return {"ok": True}
+
+        services = [
+            s.as_dict()
+            for s in db.execute(
+                select(Service).where(Service.active.is_(True)).order_by(Service.sort, Service.id)
+            ).scalars().all()
+        ]
+        caption = client_start_caption(services)
+        buttons = client_start_buttons()
+        photo = master_photo_url()
+        if photo and not send_photo(chat_id, photo, caption, buttons=buttons):
+            photo = ""  # фото не ушло — покажем текстом
+        if not photo:
+            send_message(chat_id, caption, buttons=buttons or None)
         return {"ok": True}
 
     if command == "/day":
@@ -672,10 +697,12 @@ async def api_telegram_webhook(request: Request, db: Session = Depends(get_db)):
         if not base:
             send_message(chat_id, "Публичный адрес CRM ещё не задан (админка → «Уведомления»).")
             return {"ok": True}
+        today = sch.today_msk()
         send_message(
             chat_id,
-            "Панель мастера: расписание, услуги и уведомления — без пароля.",
-            buttons=[[{"text": "Открыть расписание", "url": f"{base}/admin/mini", "web_app": True}]],
+            f"📅 <b>Расписание на {today:%d.%m.%Y}</b>\n"
+            "Открывается прямо в Telegram — без пароля.",
+            buttons=day_buttons(today),
         )
         return {"ok": True}
 
@@ -1244,6 +1271,21 @@ def admin_notifications_linkcode(request: Request, db: Session = Depends(get_db)
         return RedirectResponse("/admin", status_code=303)
     code = _new_master_link_code(db)
     return _notif_redirect(f"Код {code}: напишите боту /link {code} в течение 15 минут")
+
+
+@app.post("/admin/notifications/botmenu")
+def admin_notifications_botmenu(request: Request):
+    """Перерегистрировать встроенные команды и кнопку меню бота."""
+    if not is_admin(request):
+        return RedirectResponse("/admin", status_code=303)
+    result = set_bot_ui()
+    parts = result.get("parts") or {}
+    if not parts:
+        return _notif_redirect("Сначала задайте токен бота в форме выше")
+    failed = [k for k, v in parts.items() if not v]
+    if failed:
+        return _notif_redirect("Не обновилось: " + ", ".join(failed))
+    return _notif_redirect("Меню бота обновлено: " + ", ".join(parts))
 
 
 @app.post("/admin/notifications/vapid")
