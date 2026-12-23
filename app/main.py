@@ -166,6 +166,17 @@ async def lifespan(app: FastAPI):
             logger.warning("Не удалось обновить меню бота при старте: %s", exc)
 
     threading.Thread(target=_bg_set_bot_ui, daemon=True).start()
+
+    # long polling апдейтов бота (TELEGRAM_POLLING=1) — когда вебхуки
+    # до сервера не доходят (хостер режет входящие от ДЦ Telegram)
+    try:
+        from . import telegram_polling
+
+        if telegram_polling.polling_enabled():
+            telegram_polling.start_polling(handle_bot_update)
+    except Exception as exc:
+        logger.warning("Не удалось запустить long polling: %s", exc)
+
     reminder_task = asyncio.create_task(reminders_mod.loop())
     yield
     reminder_task.cancel()
@@ -575,8 +586,10 @@ def api_telegram_session(payload: TgSessionIn, db: Session = Depends(get_db)):
 
 
 @app.post("/api/telegram/webhook")
-async def api_telegram_webhook(request: Request, db: Session = Depends(get_db)):
-    """Вебхук Telegram:
+async def api_telegram_webhook(request: Request):
+    """Вебхук Telegram (доставка вебхуками должна быть возможна до сервера;
+    если хостер режет входящие от Telegram — включите long polling:
+    TELEGRAM_POLLING=1 в .env, см. app/telegram_polling.py):
     /start <код записи> — привязать чат клиента (напоминания);
     /link <код>         — закрепить этот чат как мастерской
                           (код выдаёт админка: «Уведомления»);
@@ -590,13 +603,23 @@ async def api_telegram_webhook(request: Request, db: Session = Depends(get_db)):
         update = await request.json()
     except Exception:
         return {"ok": True}
+    await asyncio.to_thread(handle_bot_update, update)
+    return {"ok": True}
 
+
+def handle_bot_update(update: dict) -> dict:
+    """Обработка одного апдейта бота — общая для вебхука и long polling."""
     message = update.get("message") or update.get("channel_post") or {}
     text = (message.get("text") or "").strip()
     chat_id = message.get("chat", {}).get("id")
     if not text or not chat_id:
         return {"ok": True}
+    with SessionLocal() as db:
+        return _dispatch_command(db, message, text, chat_id)
 
+
+def _dispatch_command(db: Session, message: dict, text: str, chat_id) -> dict:
+    """Команды бота: /start, /help, /link, /day, /stop."""
     parts = text.split(maxsplit=1)
     command = parts[0].split("@")[0].lower()
     payload = parts[1].strip() if len(parts) > 1 else ""

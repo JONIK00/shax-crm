@@ -84,6 +84,10 @@ def main():
         import app
         photo_file = os.path.join(os.path.dirname(app.__file__), "static", "img", "master-shah.jpg")
         check("фото мастера лежит в статику", os.path.isfile(photo_file) and os.path.getsize(photo_file) > 10_000)
+
+        from app import telegram_polling as tgp
+        check("long polling: по умолчанию выключен", tgp.polling_enabled() is False)
+        check("long polling: поток запускается функцией", callable(tgp.start_polling))
     except Exception as exc:  # noqa: BLE001
         check("модуль telegram импортируется", False, str(exc))
 

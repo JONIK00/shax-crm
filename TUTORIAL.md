@@ -602,6 +602,7 @@ GitHub Actions пересоберёт ветку `static`, затем на се�
 | `git clone` просит логин и пароль | Репозиторий приватный — войдите в свой аккаунт GitHub в открывшемся окне |
 | Виджет/админка грузится ~20 секунд | Зарубежные CDN (tailwind, alpine, telegram.org) душатся провайдером. Скрипты уже лежат локально в `app/static/vendor/` — проверьте, что на сервере свежая версия: `git pull` и `sudo systemctl restart shax-crm` |
 | Записи пропали после перезапуска | Проверьте, что запускаете из папки проекта и `DATA_DIR` указывает на один и тот же каталог |
+| Бот молчит: `/link`/`/start` без ответа | Скорее всего до сервера не доходят вебхуки. Проверка: `curl https://api.telegram.org/bot<ТОКЕН>/getWebhookInfo` — если видите `Connection timed out` и растущий `pending_update_count`, хостер режет входящие от ДЦ Telegram. Лечение: long polling — добавьте `TELEGRAM_POLLING=1` в `.env` и перезапустите сервис (`systemctl restart shax-crm`). Сервер сам заберёт апдейты через getUpdates (вебхук снимется автоматически) |
 
 ---
 

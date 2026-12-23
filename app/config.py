@@ -32,6 +32,12 @@ TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 # в админке на странице «Уведомления».
 TELEGRAM_WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET", "")
 
+# 1 = получать апдейты бота long polling'ом (getUpdates), а не вебхуком.
+# Нужно, когда до сервера не доходят вебхуки (хостер режет входящие от ДЦ
+# Telegram: в getWebhookInfo видно «Connection timed out»).
+# См. app/telegram_polling.py.
+TELEGRAM_POLLING = os.getenv("TELEGRAM_POLLING", "")
+
 # --- Публичный адрес ---
 
 # Публичный HTTPS-адрес приложения, например https://shah.example.com.
