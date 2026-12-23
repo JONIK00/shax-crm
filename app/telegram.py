@@ -59,6 +59,26 @@ def _build_keyboard(buttons: list[list[dict]] | None) -> list[list[dict]]:
     return kb
 
 
+def reply_markup(rows: list[list[dict]] | None) -> dict | None:
+    """Reply-клавиатура (кнопки под полем ввода) из наших строк кнопок."""
+    if not rows:
+        return None
+    return {
+        "keyboard": rows,
+        "resize_keyboard": True,
+        "is_persistent": True,
+        "input_field_placeholder": "Выберите действие",
+    }
+
+
+def _markup(buttons: list[list[dict]] | None, reply_kb: list[list[dict]] | None) -> dict | None:
+    """Итоговый reply_markup: reply-клавиатура приоритетнее inline-кнопок."""
+    if reply_kb:
+        return reply_markup(reply_kb)
+    kb = _build_keyboard(buttons)
+    return {"inline_keyboard": kb} if kb else None
+
+
 def _api_call(method: str, payload: dict) -> bool:
     """POST в Bot API; True при 200. Ошибки логируются, не бросаются."""
     token = _token()
@@ -75,9 +95,15 @@ def _api_call(method: str, payload: dict) -> bool:
         return False
 
 
-def send_message(chat_id: str | int, text: str, buttons: list[dict] | None = None) -> bool:
+def send_message(
+    chat_id: str | int,
+    text: str,
+    buttons: list[dict] | None = None,
+    reply_kb: list[list[dict]] | None = None,
+) -> bool:
     """Отправка сообщения в произвольный чат. buttons — inline-клавиатура
-    (формат см. _build_keyboard)."""
+    (формат см. _build_keyboard), reply_kb — постоянные кнопки под полем
+    ввода (reply-клавиатура); если заданы оба, приоритет у reply_kb."""
     token = _token()
     if not token or not chat_id:
         return False
@@ -87,9 +113,9 @@ def send_message(chat_id: str | int, text: str, buttons: list[dict] | None = Non
         "parse_mode": "HTML",
         "disable_web_page_preview": True,
     }
-    kb = _build_keyboard(buttons)
-    if kb:
-        payload["reply_markup"] = {"inline_keyboard": kb}
+    markup = _markup(buttons, reply_kb)
+    if markup:
+        payload["reply_markup"] = markup
     try:
         resp = httpx.post(f"{_BASE}/bot{token}/sendMessage", json=payload, timeout=10)
         if resp.status_code != 200:
@@ -101,7 +127,13 @@ def send_message(chat_id: str | int, text: str, buttons: list[dict] | None = Non
         return False
 
 
-def send_photo(chat_id: str | int, photo_url: str, caption: str, buttons: list[dict] | None = None) -> bool:
+def send_photo(
+    chat_id: str | int,
+    photo_url: str,
+    caption: str,
+    buttons: list[dict] | None = None,
+    reply_kb: list[list[dict]] | None = None,
+) -> bool:
     """Фото по HTTPS-ссылке: Telegram сам скачивает её со своего ДЦ.
     Не работает, когда ДЦ Telegram не достукиваются до нашего сервера
     (как с вебхуками) — тогда используйте send_photo_file."""
@@ -114,13 +146,19 @@ def send_photo(chat_id: str | int, photo_url: str, caption: str, buttons: list[d
         "caption": caption[:1024],
         "parse_mode": "HTML",
     }
-    kb = _build_keyboard(buttons)
-    if kb:
-        payload["reply_markup"] = {"inline_keyboard": kb}
+    markup = _markup(buttons, reply_kb)
+    if markup:
+        payload["reply_markup"] = markup
     return _api_call("sendPhoto", payload)
 
 
-def send_photo_file(chat_id: str | int, file_path, caption: str, buttons: list[dict] | None = None) -> bool:
+def send_photo_file(
+    chat_id: str | int,
+    file_path,
+    caption: str,
+    buttons: list[dict] | None = None,
+    reply_kb: list[list[dict]] | None = None,
+) -> bool:
     """Фото-файлом (multipart): работает всегда, где исходящий HTTPS до
     api.telegram.org жив — Telegram'у не нужно тянуть картинку с нас.
     file_path — путь к JPEG на диске."""
@@ -128,9 +166,9 @@ def send_photo_file(chat_id: str | int, file_path, caption: str, buttons: list[d
     if not token or not chat_id:
         return False
     data = {"chat_id": str(chat_id), "caption": caption[:1024], "parse_mode": "HTML"}
-    kb = _build_keyboard(buttons)
-    if kb:
-        data["reply_markup"] = json.dumps({"inline_keyboard": kb})
+    markup = _markup(buttons, reply_kb)
+    if markup:
+        data["reply_markup"] = json.dumps(markup)
     try:
         with open(file_path, "rb") as fh:
             files = {"photo": ("master.jpg", fh, "image/jpeg")}
@@ -181,7 +219,9 @@ def check_token(token: str) -> dict:
 # ----------------------------------------------------------------------------
 
 CLIENT_COMMANDS = [
-    {"command": "start", "description": "записаться в барбершоп"},
+    {"command": "start", "description": "меню бота"},
+    {"command": "book", "description": "записаться"},
+    {"command": "status", "description": "мои записи"},
     {"command": "help", "description": "что умеет бот"},
     {"command": "stop", "description": "отключить напоминания"},
 ]
@@ -249,8 +289,82 @@ def set_bot_ui() -> dict:
 
 
 # ----------------------------------------------------------------------------
-# Экраны /start: карточка барбершопа и меню мастера
+# Постоянная клавиатура (кнопки под полем ввода) и короткие тексты бота
 # ----------------------------------------------------------------------------
+
+KB_BOOK = "📅 Записаться"
+KB_STATUS = "📋 Мои записи"
+KB_PRICES = "💈 Прайс"
+KB_ADDRESS = "📍 Адрес"
+KB_DAY = "📅 Расписание"
+KB_SUMMARY = "📋 Сводка дня"
+
+
+def client_reply_kb() -> list[list[dict]]:
+    """Кнопки клиента: запись, мои записи, прайс, адрес."""
+    return [
+        [{"text": KB_BOOK}, {"text": KB_STATUS}],
+        [{"text": KB_PRICES}, {"text": KB_ADDRESS}],
+    ]
+
+
+def master_reply_kb() -> list[list[dict]]:
+    """Кнопки мастера: расписание и сводка дня."""
+    return [[{"text": KB_DAY}, {"text": KB_SUMMARY}]]
+
+
+def client_start_caption() -> str:
+    """Короткая подпись к фото в /start (вся информация — по кнопкам)."""
+    return (
+        f"<b>Барбершоп «{SHOP['name']}»</b> ✂️\n"
+        f"{SHOP['address']} · ежедневно {SHOP['hours']}\n\n"
+        "Запишитесь — кнопка ниже 👇"
+    )
+
+
+def book_buttons() -> list[list[dict]]:
+    """Inline-кнопка записи (Mini App)."""
+    base = settings_store.get_public_base_url()
+    if not base:
+        return []
+    return [[{"text": "✂️ Выбрать день и время", "url": f"{base}/widget", "web_app": True}]]
+
+
+def prices_text(services: list[dict], limit: int = 10) -> str:
+    """Короткий прайс-лист."""
+    lines = [f"{s['name']} — {s['price']} ₽" for s in services[:limit]]
+    if len(services) > limit:
+        lines.append("…остальное — при записи")
+    return "<b>Прайс</b>\n" + "\n".join(lines)
+
+
+def address_text() -> str:
+    return f"{SHOP['address']}\nЕжедневно {SHOP['hours']}\n{SHOP['phone']}"
+
+
+def address_buttons() -> list[list[dict]]:
+    return [[{"text": "🗺 Как добраться", "url": SHOP["map_url"]}]]
+
+
+def client_help_text() -> str:
+    return (
+        "Команды:\n"
+        "/book — записаться\n"
+        "/status — мои записи\n"
+        "/stop — отключить напоминания"
+    )
+
+
+def status_text(bookings: list[Booking]) -> str:
+    """Короткий список ближайших записей клиента."""
+    if not bookings:
+        return "Активных записей нет."
+    lines = [
+        f"• {b.date:%d.%m}, {sch.fmt_time(b.start_min)} — {_booking_text_names(b)}"
+        for b in bookings
+    ]
+    return "<b>Ваши записи</b>\n" + "\n".join(lines)
+
 
 def master_photo_url() -> str:
     """Публичный URL фото мастера (или '' если базовый адрес не задан)."""
@@ -265,64 +379,13 @@ def master_photo_file():
     return p if p.is_file() else None
 
 
-def client_start_caption(services: list[dict] | None = None, limit: int = 5) -> str:
-    """Подпись к фото в /start: карточка барбершопа + популярные услуги.
-
-    services — список словарей {name, price} (можно взять Service.as_dict()).
-    """
-    lines = [
-        f"<b>«{SHOP['name'].upper()}»</b> — мужские стрижки, {SHOP['city']}",
-        f"<i>{SHOP['tagline']}</i>",
-        "",
-        f"📍 {SHOP['address']}",
-        f"🕘 Ежедневно {SHOP['hours']}",
-        f"📞 {SHOP['phone']}",
-    ]
-    if services:
-        lines += ["", "<b>Услуги:</b>"]
-        lines += [f"• {s['name']} — {s['price']} ₽" for s in services[:limit]]
-    lines += [
-        "",
-        "Выбирайте услугу и время кнопкой ниже — подтвердим запись "
-        "и напомним о визите прямо в этот чат.",
-    ]
-    return "\n".join(lines)
-
-
-def client_start_buttons() -> list[list[dict]]:
-    """Кнопки приветствия: запись (Mini App), карта и сайт."""
-    base = settings_store.get_public_base_url()
-    if not base:
-        return []
-    return [
-        [{"text": "✂️ Записаться онлайн", "url": f"{base}/widget", "web_app": True}],
-        [
-            {"text": "📍 Как добраться", "url": SHOP["map_url"]},
-            {"text": "🌐 Сайт", "url": base},
-        ],
-    ]
-
-
 def master_menu_text() -> str:
+    """Короткое меню мастера для /start."""
     return (
-        f"🛠 <b>Панель мастера «{SHOP['name']}»</b>\n\n"
-        "Что умеет бот:\n"
-        "📅 расписание и записи — кнопкой ниже, без пароля\n"
-        "🔔 новые записи и отмены — сразу в этот чат\n"
-        "📋 сводка дня в 10:00\n"
-        "⏰ напоминания о визитах\n\n"
-        "Команды: /day — расписание, /link КОД — перепривязать этот чат."
+        f"🛠 <b>Чат мастера «{SHOP['name']}»</b>\n\n"
+        "Новые записи, отмены и сводка дня приходят сюда.\n"
+        "Расписание — кнопка ниже или /day."
     )
-
-
-def master_menu_buttons() -> list[list[dict]]:
-    base = settings_store.get_public_base_url()
-    if not base:
-        return []
-    return [
-        [{"text": "📅 Открыть расписание", "url": f"{base}/admin/mini", "web_app": True}],
-        [{"text": "⚙️ Полная админка", "url": f"{base}/admin"}],
-    ]
 
 
 def day_buttons(day=None) -> list[list[dict]]:
@@ -430,14 +493,13 @@ def notify_master_soon(b: Booking, when_text: str) -> None:
 def notify_client_created(b: Booking) -> None:
     if not b.tg_chat_id:
         return
+    wd = ("пн", "вт", "ср", "чт", "пт", "сб", "вс")[b.date.weekday()]
     send_message(
         b.tg_chat_id,
-        f"<b>Вы записаны к Шаху</b>\n\n"
-        f"Дата: {b.date:%d.%m.%Y} ({['понедельник','вторник','среда','четверг','пятница','суббота','воскресенье'][b.date.weekday()]})\n"
-        f"Время: {sch.fmt_time(b.start_min)}–{sch.fmt_time(b.end_min)}\n"
-        f"Услуги: {_booking_text_names(b)}\n"
-        f"Итого: {b.price_total} руб.\n\n"
-        f"Напоминаем об этом за пару часов. Если планы изменятся — отмените по кнопке ниже.",
+        f"<b>Вы записаны в «{SHOP['name']}»</b>\n"
+        f"{b.date:%d.%m} ({wd}), {sch.fmt_time(b.start_min)}–{sch.fmt_time(b.end_min)} · "
+        f"{_booking_text_names(b)} — {b.price_total} ₽\n\n"
+        "Напомним о визите заранее. Отменить — кнопка ниже.",
         buttons=_booking_buttons(b),
     )
 

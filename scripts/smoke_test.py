@@ -58,26 +58,39 @@ def main():
         sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         from app import telegram as tg
 
-        cap = tg.client_start_caption([
-            {"name": "Мужская стрижка", "price": 1000},
-            {"name": "Моделирование бороды", "price": 800},
-        ])
-        check("caption: карточка с адресом и телефоном", "ул. Михайлова, 39" in cap and "+7 925 038-75-74" in cap)
-        check("caption: услуги с ценами", "Мужская стрижка — 1000 ₽" in cap and "Моделирование бороды — 800 ₽" in cap)
-        check("caption: умещается в лимит подписи фото", len(cap) <= 1024 and len(tg.client_start_caption()) <= 1024)
-        check("caption: без услуг без блока услуг", "Услуги:" not in tg.client_start_caption())
+        cap = tg.client_start_caption()
+        check("caption: короткая визитка (имя и адрес)", "У Шаха" in cap and "ул. Михайлова, 39" in cap)
+        check("caption: без блока услуг и длинных абзацев", "Услуги:" not in cap and "напомним" not in cap.lower() and len(cap) < 200)
 
         kb = tg._build_keyboard([[{"text": "Записаться", "url": "https://x/widget", "web_app": True}]])
         check("клавиатура: web_app-кнопка", kb == [[{"text": "Записаться", "web_app": {"url": "https://x/widget"}}]])
         check("клавиатура: обычная url-кнопка", tg._build_keyboard([[{"text": "a", "url": "https://b"}]]) == [[{"text": "a", "url": "https://b"}]])
         check("клавиатура: без кнопок -> []", tg._build_keyboard(None) == [])
 
-        check("команды клиента", [x["command"] for x in tg.CLIENT_COMMANDS] == ["start", "help", "stop"])
+        rm = tg.reply_markup(tg.client_reply_kb())
+        check(
+            "reply-клавиатура: кнопки клиента под полем ввода",
+            rm
+            and rm["resize_keyboard"] is True
+            and rm["is_persistent"] is True
+            and rm["keyboard"][0][0]["text"] == tg.KB_BOOK
+            and rm["keyboard"][1][1]["text"] == tg.KB_ADDRESS,
+        )
+        check(
+            "reply-клавиатура: мастера",
+            tg.reply_markup(tg.master_reply_kb())["keyboard"]
+            == [[{"text": tg.KB_DAY}, {"text": tg.KB_SUMMARY}]],
+        )
+
+        check("команды клиента", [x["command"] for x in tg.CLIENT_COMMANDS] == ["start", "book", "status", "help", "stop"])
         check("команды мастера", [x["command"] for x in tg.MASTER_COMMANDS] == ["day", "start", "link"])
         check("описания команд не пустые", all(x["description"] for x in tg.CLIENT_COMMANDS + tg.MASTER_COMMANDS))
 
         mm = tg.master_menu_text()
-        check("меню мастера: упомянуты /day и /link", "/day" in mm and "/link" in mm)
+        check("меню мастера: короткое, упомянут /day", "/day" in mm and len(mm) < 250)
+        check("прайс: строки вида «услуга — цена ₽»", "Мужская стрижка — 1000 ₽" in tg.prices_text([{"name": "Мужская стрижка", "price": 1000}]))
+        check("адрес: адрес, часы, телефон", all(x in tg.address_text() for x in ("ул. Михайлова, 39", "11:00", "+7 925")))
+        check("мои записи: пустой список", tg.status_text([]) == "Активных записей нет.")
         dbtns = tg.day_buttons(datetime(2026, 12, 23).date())
         check("кнопки /day: день + вся панель", len(dbtns) == 2 and "2026-12-23" in dbtns[0][0]["url"])
 

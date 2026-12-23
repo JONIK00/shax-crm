@@ -34,23 +34,37 @@ from .database import SessionLocal, get_db, init_db
 from .models import AppSetting, Booking, PushSubscription, Service, TimeOff
 from .seed import seed_services
 from .telegram import (
+    KB_ADDRESS,
+    KB_BOOK,
+    KB_DAY,
+    KB_PRICES,
+    KB_STATUS,
+    KB_SUMMARY,
+    SHOP,
+    address_buttons,
+    address_text,
+    book_buttons,
     check_token,
-    client_start_buttons,
+    client_help_text,
+    client_reply_kb,
     client_start_caption,
     day_buttons,
     get_bot_username,
-    master_menu_buttons,
     master_menu_text,
     master_photo_file,
     master_photo_url,
+    master_reply_kb,
     notify_booking_cancelled,
     notify_booking_created,
     notify_client_cancelled,
     notify_client_created,
+    notify_master_summary,
+    prices_text,
     send_message,
     send_photo,
     send_photo_file,
     set_bot_ui,
+    status_text,
 )
 from .tg_mini import mini_app_user, validate_init_data
 
@@ -592,11 +606,18 @@ async def api_telegram_webhook(request: Request):
     """Вебхук Telegram (доставка вебхуками должна быть возможна до сервера;
     если хостер режет входящие от Telegram — включите long polling:
     TELEGRAM_POLLING=1 в .env, см. app/telegram_polling.py):
-    /start <код записи> — привязать чат клиента (напоминания);
-    /link <код>         — закрепить этот чат как мастерской
-                          (код выдаёт админка: «Уведомления»);
-    /day                — мастеру: кнопка открытия расписания (Mini App);
-    /stop               — отвязать клиентские напоминания."""
+    /start            — меню (клиенту — визитка с фото и кнопками,
+                        мастеру — панель);
+    /start <код>      — привязать чат клиента к записи (напоминания);
+    /book             — кнопка онлайн-записи (Mini App);
+    /status           — мои записи клиента;
+    /link <код>       — закрепить этот чат как мастерской
+                        (код выдаёт админка: «Уведомления»);
+    /day              — мастеру: кнопка открытия расписания (Mini App);
+    /stop             — отвязать клиентские напоминания.
+    Кнопки под полем ввода (reply-клавиатура) шлются тем же текстом
+    и обрабатываются здесь же: «📅 Записаться», «📋 Мои записи»,
+    «💈 Прайс», «📍 Адрес» (у мастера — «📅 Расписание», «📋 Сводка дня»)."""
     secret = settings_store.get_webhook_secret()
     if not secret or request.headers.get("X-Telegram-Bot-Api-Secret-Token") != secret:
         raise HTTPException(status_code=403, detail="Запрещено")
@@ -621,18 +642,22 @@ def handle_bot_update(update: dict) -> dict:
 
 
 def _dispatch_command(db: Session, message: dict, text: str, chat_id) -> dict:
-    """Команды бота: /start, /help, /link, /day, /stop."""
+    """Команды бота и кнопки reply-клавиатуры:
+    /start /help /book /status /link /day /stop + кнопки под полем ввода."""
     parts = text.split(maxsplit=1)
-    command = parts[0].split("@")[0].lower()
+    command = parts[0].split("@")[0].lower() if text.startswith("/") else ""
     payload = parts[1].strip() if len(parts) > 1 else ""
+    chat_type = (message.get("chat") or {}).get("type", "")
+    master_chat = settings_store.get_telegram_chat_id()
+    is_master = bool(master_chat and str(chat_id) == str(master_chat))
+    reply_kb = master_reply_kb() if is_master else client_reply_kb()
 
     if command == "/link":
-        chat_type = (message.get("chat") or {}).get("type", "")
         if not payload:
             send_message(
                 chat_id,
-                "Напишите так: /link КОД\n"
-                "Код можно получить в админке CRM: «Уведомления» → «Чат мастера».",
+                "Напишите так: /link КОД (код — в админке, «Уведомления»).",
+                reply_kb=reply_kb,
             )
             return {"ok": True}
         if chat_type != "private":
@@ -649,85 +674,111 @@ def _dispatch_command(db: Session, message: dict, text: str, chat_id) -> dict:
             str(data.get("code", "")) != payload.strip()
             or float(data.get("expires_at", 0)) <= time.time()
         ):
-            send_message(
-                chat_id,
-                "Код неверный или истёк. Сгенерируйте новый в админке CRM: «Уведомления» → «Чат мастера».",
-            )
+            send_message(chat_id, "Код неверный или истёк — сгенерируйте новый в админке («Уведомления»).")
             return {"ok": True}
         settings_store.set_setting("TELEGRAM_CHAT_ID", str(chat_id))
         db.delete(row)
         db.commit()
         logger.info("Мастерской чат привязан кодом: %s", chat_id)
-        base = settings_store.get_public_base_url()
-        panel_buttons = (
-            [[{"text": "📅 Открыть расписание", "url": f"{base}/admin/mini", "web_app": True}]]
-            if base
-            else None
-        )
         send_message(
             chat_id,
             "Готово — это чат мастера.\n\n"
-            "Сюда будут приходить:\n"
-            "🔔 новые записи и отмены\n"
-            "📋 сводка дня в 10:00\n"
-            "⏰ напоминания о визитах\n\n"
-            "Расписание — командой /day или кнопкой «Расписание» слева от поля ввода.",
-            buttons=panel_buttons,
+            "Сюда приходят новые записи, отмены и сводка дня. Расписание — /day.",
+            reply_kb=master_reply_kb(),
         )
         # обновить встроенные команды и кнопку меню для этого чата (в фоне)
         threading.Thread(target=set_bot_ui, daemon=True).start()
         return {"ok": True}
 
+    if command == "/start" and payload:
+        # /start <код записи> — привязка напоминаний клиента
+        booking = (
+            db.execute(select(Booking).where(Booking.token == payload)).scalar_one_or_none()
+        )
+        if booking is None:
+            send_message(chat_id, "Не нашли такую запись. Проверьте ссылку или запишитесь заново.")
+            return {"ok": True}
+        booking.tg_user_id = booking.tg_user_id or chat_id
+        booking.tg_chat_id = chat_id
+        db.commit()
+        send_message(
+            chat_id,
+            f"Готово! Напомним о записи {booking.date:%d.%m} в {sch.fmt_time(booking.start_min)}.\n"
+            f"Отменить напоминания — /stop.",
+        )
+        return {"ok": True}
+
     if command in ("/start", "/help"):
-        if command == "/start" and payload:
-            booking = (
-                db.execute(select(Booking).where(Booking.token == payload)).scalar_one_or_none()
-            )
-            if booking is None:
-                send_message(chat_id, "Не нашли такую запись. Проверьте ссылку или запишитесь заново.")
-                return {"ok": True}
-            booking.tg_user_id = booking.tg_user_id or chat_id
-            booking.tg_chat_id = chat_id
-            db.commit()
-            send_message(
-                chat_id,
-                f"Готово! Напомним вам о записи {booking.date:%d.%m} в "
-                f"{sch.fmt_time(booking.start_min)}.\nЕсли планы изменятся — напишите /stop.",
-            )
+        if is_master:
+            if command == "/start":
+                send_message(chat_id, master_menu_text(), reply_kb=reply_kb)
+            else:
+                send_message(
+                    chat_id,
+                    "Команды:\n/day — расписание на сегодня\n/link КОД — перепривязать этот чат",
+                    reply_kb=reply_kb,
+                )
             return {"ok": True}
+        if command == "/start":
+            caption = client_start_caption()
+            # фото уходит файлом (надёжно даже если Telegram не может скачать
+            # картинку с нашего сервера), затем по ссылке, затем просто текст;
+            # вместе с фото приходит и постоянная клавиатура с кнопками
+            sent = False
+            photo_file = master_photo_file()
+            if photo_file is not None:
+                sent = send_photo_file(chat_id, photo_file, caption, reply_kb=client_reply_kb())
+            if not sent:
+                photo_url = master_photo_url()
+                if photo_url:
+                    sent = send_photo(chat_id, photo_url, caption, reply_kb=client_reply_kb())
+            if not sent:
+                send_message(chat_id, caption, reply_kb=client_reply_kb())
+        else:
+            send_message(chat_id, client_help_text(), reply_kb=reply_kb)
+        return {"ok": True}
 
-        # /start от мастера открывает панель мастера, от остальных — визитку
-        master_chat = settings_store.get_telegram_chat_id()
-        if master_chat and str(chat_id) == str(master_chat):
-            send_message(chat_id, master_menu_text(), buttons=master_menu_buttons() or None)
-            return {"ok": True}
+    if command == "/book" or text == KB_BOOK:
+        if settings_store.get_public_base_url():
+            send_message(chat_id, "Выберите услугу, день и время 👇", buttons=book_buttons())
+        else:
+            send_message(chat_id, f"Онлайн-запись скоро заработает — позвоните: {SHOP['phone']}")
+        return {"ok": True}
 
+    if command == "/status" or text == KB_STATUS:
+        today = sch.today_msk()
+        bookings = db.execute(
+            select(Booking)
+            .where(
+                Booking.tg_chat_id == chat_id,
+                Booking.date >= today,
+                Booking.status != Booking.STATUS_CANCELLED,
+            )
+            .order_by(Booking.date, Booking.start_min)
+        ).scalars().all()
+        if bookings:
+            send_message(chat_id, status_text(bookings))
+        else:
+            send_message(chat_id, "Активных записей нет.", buttons=book_buttons() or None)
+        return {"ok": True}
+
+    if text == KB_PRICES:
         services = [
             s.as_dict()
             for s in db.execute(
                 select(Service).where(Service.active.is_(True)).order_by(Service.sort, Service.id)
             ).scalars().all()
         ]
-        caption = client_start_caption(services)
-        buttons = client_start_buttons()
-        # фото уходит файлом (надёжно даже если Telegram не может скачать
-        # картинку с нашего сервера), затем по ссылке, затем просто текст
-        sent = False
-        photo_file = master_photo_file()
-        if photo_file is not None:
-            sent = send_photo_file(chat_id, photo_file, caption, buttons=buttons)
-        if not sent:
-            photo_url = master_photo_url()
-            if photo_url:
-                sent = send_photo(chat_id, photo_url, caption, buttons=buttons)
-        if not sent:
-            send_message(chat_id, caption, buttons=buttons or None)
+        send_message(chat_id, prices_text(services))
         return {"ok": True}
 
-    if command == "/day":
-        master_chat = settings_store.get_telegram_chat_id()
-        if not master_chat or str(chat_id) != str(master_chat):
-            send_message(chat_id, "Эта команда только для мастера барбершопа.")
+    if text == KB_ADDRESS:
+        send_message(chat_id, address_text(), buttons=address_buttons())
+        return {"ok": True}
+
+    if command == "/day" or text == KB_DAY:
+        if not is_master:
+            send_message(chat_id, "Это команда мастера барбершопа.")
             return {"ok": True}
         base = settings_store.get_public_base_url()
         if not base:
@@ -736,21 +787,31 @@ def _dispatch_command(db: Session, message: dict, text: str, chat_id) -> dict:
         today = sch.today_msk()
         send_message(
             chat_id,
-            f"📅 <b>Расписание на {today:%d.%m.%Y}</b>\n"
-            "Открывается прямо в Telegram — без пароля.",
+            f"📅 <b>Расписание на {today:%d.%m.%Y}</b>",
             buttons=day_buttons(today),
         )
+        return {"ok": True}
+
+    if text == KB_SUMMARY:
+        if not is_master:
+            send_message(chat_id, "Это кнопка мастера барбершопа.")
+            return {"ok": True}
+        today = sch.today_msk()
+        bookings = db.execute(
+            select(Booking)
+            .where(Booking.date == today, Booking.status != Booking.STATUS_CANCELLED)
+            .order_by(Booking.start_min)
+        ).scalars().all()
+        notify_master_summary(today, bookings)
         return {"ok": True}
 
     if command == "/stop":
         # Чат мастера /stop не отвязывает: иначе одно сообщение могло
         # отключить все уведомления о записях.
-        master_chat = settings_store.get_telegram_chat_id()
-        if master_chat and str(chat_id) == master_chat:
+        if is_master:
             send_message(
                 chat_id,
-                "Это чат мастера — уведомления о записях продолжат приходить.\n"
-                "Отключить их можно только в админке (Уведомления).",
+                "Это чат мастера — уведомления о записях отключаются только в админке (Уведомления).",
             )
             return {"ok": True}
         found = db.execute(
@@ -764,6 +825,13 @@ def _dispatch_command(db: Session, message: dict, text: str, chat_id) -> dict:
         send_message(chat_id, "Напоминания в Telegram отключены. Будем рады видеть вас снова!")
         return {"ok": True}
 
+    # любой другой текст — короткая подсказка (только в личке, чтобы не спамить в группах)
+    if chat_type == "private":
+        send_message(
+            chat_id,
+            "Такой команды нет. Кнопки — ниже, список команд — /help.",
+            reply_kb=reply_kb,
+        )
     return {"ok": True}
 
 

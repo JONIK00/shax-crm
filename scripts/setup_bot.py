@@ -75,7 +75,9 @@ def main() -> int:
     print("\n3) Команды бота:")
     call(args.token, "setMyCommands", {
         "commands": [
-            {"command": "start", "description": "записаться в барбершоп"},
+            {"command": "start", "description": "меню бота"},
+            {"command": "book", "description": "записаться"},
+            {"command": "status", "description": "мои записи"},
             {"command": "help", "description": "что умеет бот"},
             {"command": "stop", "description": "отключить напоминания"},
         ]
