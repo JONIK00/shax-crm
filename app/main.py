@@ -157,11 +157,15 @@ async def lifespan(app: FastAPI):
             logger.info("Загружено услуг по умолчанию: %d", created)
     if not ADMIN_PASSWORD:
         logger.warning("ADMIN_PASSWORD не задан — вход в админ-панель недоступен")
-    # встроенные команды и кнопка меню бота (идемпотентно, в фоне)
-    try:
-        await asyncio.to_thread(set_bot_ui)
-    except Exception as exc:
-        logger.warning("Не удалось обновить меню бота при старте: %s", exc)
+    # встроенные команды и кнопка меню бота (идемпотентно, в фоне —
+    # не блокируем запуск, пока Telegram отвечает)
+    def _bg_set_bot_ui() -> None:
+        try:
+            set_bot_ui()
+        except Exception as exc:
+            logger.warning("Не удалось обновить меню бота при старте: %s", exc)
+
+    threading.Thread(target=_bg_set_bot_ui, daemon=True).start()
     reminder_task = asyncio.create_task(reminders_mod.loop())
     yield
     reminder_task.cancel()
