@@ -41,6 +41,7 @@ from .telegram import (
     get_bot_username,
     master_menu_buttons,
     master_menu_text,
+    master_photo_file,
     master_photo_url,
     notify_booking_cancelled,
     notify_booking_created,
@@ -48,6 +49,7 @@ from .telegram import (
     notify_client_created,
     send_message,
     send_photo,
+    send_photo_file,
     set_bot_ui,
 )
 from .tg_mini import mini_app_user, validate_init_data
@@ -708,10 +710,17 @@ def _dispatch_command(db: Session, message: dict, text: str, chat_id) -> dict:
         ]
         caption = client_start_caption(services)
         buttons = client_start_buttons()
-        photo = master_photo_url()
-        if photo and not send_photo(chat_id, photo, caption, buttons=buttons):
-            photo = ""  # фото не ушло — покажем текстом
-        if not photo:
+        # фото уходит файлом (надёжно даже если Telegram не может скачать
+        # картинку с нашего сервера), затем по ссылке, затем просто текст
+        sent = False
+        photo_file = master_photo_file()
+        if photo_file is not None:
+            sent = send_photo_file(chat_id, photo_file, caption, buttons=buttons)
+        if not sent:
+            photo_url = master_photo_url()
+            if photo_url:
+                sent = send_photo(chat_id, photo_url, caption, buttons=buttons)
+        if not sent:
             send_message(chat_id, caption, buttons=buttons or None)
         return {"ok": True}
 

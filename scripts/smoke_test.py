@@ -84,6 +84,8 @@ def main():
         import app
         photo_file = os.path.join(os.path.dirname(app.__file__), "static", "img", "master-shah.jpg")
         check("фото мастера лежит в статику", os.path.isfile(photo_file) and os.path.getsize(photo_file) > 10_000)
+        pf = tg.master_photo_file()
+        check("фото мастера: локальный файл находится", pf is not None and str(pf).endswith("master-shah.jpg"))
 
         from app import telegram_polling as tgp
         check("long polling: по умолчанию выключен", tgp.polling_enabled() is False)

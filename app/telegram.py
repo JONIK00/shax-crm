@@ -12,6 +12,7 @@
 import json
 import logging
 import time
+from pathlib import Path
 
 import httpx
 
@@ -101,7 +102,9 @@ def send_message(chat_id: str | int, text: str, buttons: list[dict] | None = Non
 
 
 def send_photo(chat_id: str | int, photo_url: str, caption: str, buttons: list[dict] | None = None) -> bool:
-    """Фото с подписью (HTML, до 1024 символов) и inline-клавиатурой."""
+    """Фото по HTTPS-ссылке: Telegram сам скачивает её со своего ДЦ.
+    Не работает, когда ДЦ Telegram не достукиваются до нашего сервера
+    (как с вебхуками) — тогда используйте send_photo_file."""
     token = _token()
     if not token or not chat_id:
         return False
@@ -115,6 +118,30 @@ def send_photo(chat_id: str | int, photo_url: str, caption: str, buttons: list[d
     if kb:
         payload["reply_markup"] = {"inline_keyboard": kb}
     return _api_call("sendPhoto", payload)
+
+
+def send_photo_file(chat_id: str | int, file_path, caption: str, buttons: list[dict] | None = None) -> bool:
+    """Фото-файлом (multipart): работает всегда, где исходящий HTTPS до
+    api.telegram.org жив — Telegram'у не нужно тянуть картинку с нас.
+    file_path — путь к JPEG на диске."""
+    token = _token()
+    if not token or not chat_id:
+        return False
+    data = {"chat_id": str(chat_id), "caption": caption[:1024], "parse_mode": "HTML"}
+    kb = _build_keyboard(buttons)
+    if kb:
+        data["reply_markup"] = json.dumps({"inline_keyboard": kb})
+    try:
+        with open(file_path, "rb") as fh:
+            files = {"photo": ("master.jpg", fh, "image/jpeg")}
+            resp = httpx.post(f"{_BASE}/bot{token}/sendPhoto", data=data, files=files, timeout=30)
+        if resp.status_code != 200:
+            logger.warning("sendPhoto(файл) ответил %s: %s", resp.status_code, resp.text[:200])
+            return False
+        return True
+    except Exception as exc:
+        logger.warning("Не удалось отправить фото файлом: %s", exc)
+        return False
 
 
 def get_bot_username() -> str:
@@ -229,6 +256,13 @@ def master_photo_url() -> str:
     """Публичный URL фото мастера (или '' если базовый адрес не задан)."""
     base = settings_store.get_public_base_url()
     return f"{base}{SHOP['photo_path']}" if base else ""
+
+
+def master_photo_file():
+    """Локальный файл фото мастера — для отправки файлом (надёжнее URL:
+    Telegram'у не нужно качать картинку с нашего сервера)."""
+    p = Path(__file__).resolve().parent / SHOP["photo_path"].lstrip("/")
+    return p if p.is_file() else None
 
 
 def client_start_caption(services: list[dict] | None = None, limit: int = 5) -> str:
