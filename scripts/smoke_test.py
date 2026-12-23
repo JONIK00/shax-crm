@@ -58,9 +58,9 @@ def main():
         sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         from app import telegram as tg
 
-        cap = tg.client_start_caption()
-        check("caption: короткая визитка (имя и адрес)", "У Шаха" in cap and "ул. Михайлова, 39" in cap)
-        check("caption: без блока услуг и длинных абзацев", "Услуги:" not in cap and "напомним" not in cap.lower() and len(cap) < 200)
+        txt = tg.client_start_text()
+        check("старт: короткая визитка (имя и адрес)", "У Шаха" in txt and "ул. Михайлова, 39" in txt)
+        check("старт: без блока услуг и длинных абзацев", "Услуги:" not in txt and "напомним" not in txt.lower() and len(txt) < 200)
 
         kb = tg._build_keyboard([[{"text": "Записаться", "url": "https://x/widget", "web_app": True}]])
         check("клавиатура: web_app-кнопка", kb == [[{"text": "Записаться", "web_app": {"url": "https://x/widget"}}]])
@@ -94,11 +94,7 @@ def main():
         dbtns = tg.day_buttons(datetime(2026, 12, 23).date())
         check("кнопки /day: день + вся панель", len(dbtns) == 2 and "2026-12-23" in dbtns[0][0]["url"])
 
-        import app
-        photo_file = os.path.join(os.path.dirname(app.__file__), "static", "img", "master-shah.jpg")
-        check("фото мастера лежит в статику", os.path.isfile(photo_file) and os.path.getsize(photo_file) > 10_000)
-        pf = tg.master_photo_file()
-        check("фото мастера: локальный файл находится", pf is not None and str(pf).endswith("master-shah.jpg"))
+        check("фото из /start убрано: send_photo больше нет", not hasattr(tg, "send_photo") and not hasattr(tg, "master_photo_file"))
 
         from app import telegram_polling as tgp
         check("long polling: по умолчанию выключен", tgp.polling_enabled() is False)
@@ -114,9 +110,6 @@ def main():
     check("GET / без X-Frame-Options", "x-frame-options" not in {k.lower() for k in r.headers})
     r = c.get("/widget?service_id=2")
     check("GET /widget?service_id=2 200", r.status_code == 200)
-
-    r = c.get("/static/img/master-shah.jpg")
-    check("фото мастера отдаётся статикой", r.status_code == 200 and r.headers.get("content-type", "").startswith("image/jpeg"))
 
     r = c.get("/api/services", headers={"Origin": "https://example.com"})
     check("CORS: access-control-allow-origin *", r.headers.get("access-control-allow-origin") == "*")

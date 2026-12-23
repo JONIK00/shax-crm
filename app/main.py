@@ -47,12 +47,10 @@ from .telegram import (
     check_token,
     client_help_text,
     client_reply_kb,
-    client_start_caption,
+    client_start_text,
     day_buttons,
     get_bot_username,
     master_menu_text,
-    master_photo_file,
-    master_photo_url,
     master_reply_kb,
     notify_booking_cancelled,
     notify_booking_created,
@@ -61,8 +59,6 @@ from .telegram import (
     notify_master_summary,
     prices_text,
     send_message,
-    send_photo,
-    send_photo_file,
     set_bot_ui,
     status_text,
 )
@@ -720,20 +716,7 @@ def _dispatch_command(db: Session, message: dict, text: str, chat_id) -> dict:
                 )
             return {"ok": True}
         if command == "/start":
-            caption = client_start_caption()
-            # фото уходит файлом (надёжно даже если Telegram не может скачать
-            # картинку с нашего сервера), затем по ссылке, затем просто текст;
-            # вместе с фото приходит и постоянная клавиатура с кнопками
-            sent = False
-            photo_file = master_photo_file()
-            if photo_file is not None:
-                sent = send_photo_file(chat_id, photo_file, caption, reply_kb=client_reply_kb())
-            if not sent:
-                photo_url = master_photo_url()
-                if photo_url:
-                    sent = send_photo(chat_id, photo_url, caption, reply_kb=client_reply_kb())
-            if not sent:
-                send_message(chat_id, caption, reply_kb=client_reply_kb())
+            send_message(chat_id, client_start_text(), reply_kb=reply_kb)
         else:
             send_message(chat_id, client_help_text(), reply_kb=reply_kb)
         return {"ok": True}

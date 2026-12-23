@@ -12,7 +12,6 @@
 import json
 import logging
 import time
-from pathlib import Path
 
 import httpx
 
@@ -34,7 +33,6 @@ SHOP = {
     "hours": "11:00–20:30",
     "phone": "+7 925 038-75-74",
     "map_url": "https://yandex.ru/maps/?text=%D0%9C%D0%BE%D1%81%D0%BA%D0%B2%D0%B0%2C%20%D1%83%D0%BB%D0%B8%D1%86%D0%B0%20%D0%9C%D0%B8%D1%85%D0%B0%D0%B9%D0%BB%D0%BE%D0%B2%D0%B0%2C%2039",
-    "photo_path": "/static/img/master-shah.jpg",
 }
 
 
@@ -124,61 +122,6 @@ def send_message(
         return True
     except Exception as exc:  # сеть/таймаут не должны ломать запись
         logger.warning("Не удалось отправить Telegram-сообщение: %s", exc)
-        return False
-
-
-def send_photo(
-    chat_id: str | int,
-    photo_url: str,
-    caption: str,
-    buttons: list[dict] | None = None,
-    reply_kb: list[list[dict]] | None = None,
-) -> bool:
-    """Фото по HTTPS-ссылке: Telegram сам скачивает её со своего ДЦ.
-    Не работает, когда ДЦ Telegram не достукиваются до нашего сервера
-    (как с вебхуками) — тогда используйте send_photo_file."""
-    token = _token()
-    if not token or not chat_id:
-        return False
-    payload: dict = {
-        "chat_id": chat_id,
-        "photo": photo_url,
-        "caption": caption[:1024],
-        "parse_mode": "HTML",
-    }
-    markup = _markup(buttons, reply_kb)
-    if markup:
-        payload["reply_markup"] = markup
-    return _api_call("sendPhoto", payload)
-
-
-def send_photo_file(
-    chat_id: str | int,
-    file_path,
-    caption: str,
-    buttons: list[dict] | None = None,
-    reply_kb: list[list[dict]] | None = None,
-) -> bool:
-    """Фото-файлом (multipart): работает всегда, где исходящий HTTPS до
-    api.telegram.org жив — Telegram'у не нужно тянуть картинку с нас.
-    file_path — путь к JPEG на диске."""
-    token = _token()
-    if not token or not chat_id:
-        return False
-    data = {"chat_id": str(chat_id), "caption": caption[:1024], "parse_mode": "HTML"}
-    markup = _markup(buttons, reply_kb)
-    if markup:
-        data["reply_markup"] = json.dumps(markup)
-    try:
-        with open(file_path, "rb") as fh:
-            files = {"photo": ("master.jpg", fh, "image/jpeg")}
-            resp = httpx.post(f"{_BASE}/bot{token}/sendPhoto", data=data, files=files, timeout=30)
-        if resp.status_code != 200:
-            logger.warning("sendPhoto(файл) ответил %s: %s", resp.status_code, resp.text[:200])
-            return False
-        return True
-    except Exception as exc:
-        logger.warning("Не удалось отправить фото файлом: %s", exc)
         return False
 
 
@@ -313,8 +256,8 @@ def master_reply_kb() -> list[list[dict]]:
     return [[{"text": KB_DAY}, {"text": KB_SUMMARY}]]
 
 
-def client_start_caption() -> str:
-    """Короткая подпись к фото в /start (вся информация — по кнопкам)."""
+def client_start_text() -> str:
+    """Короткое приветствие в /start (вся информация — по кнопкам)."""
     return (
         f"<b>Барбершоп «{SHOP['name']}»</b> ✂️\n"
         f"{SHOP['address']} · ежедневно {SHOP['hours']}\n\n"
@@ -364,19 +307,6 @@ def status_text(bookings: list[Booking]) -> str:
         for b in bookings
     ]
     return "<b>Ваши записи</b>\n" + "\n".join(lines)
-
-
-def master_photo_url() -> str:
-    """Публичный URL фото мастера (или '' если базовый адрес не задан)."""
-    base = settings_store.get_public_base_url()
-    return f"{base}{SHOP['photo_path']}" if base else ""
-
-
-def master_photo_file():
-    """Локальный файл фото мастера — для отправки файлом (надёжнее URL:
-    Telegram'у не нужно качать картинку с нашего сервера)."""
-    p = Path(__file__).resolve().parent / SHOP["photo_path"].lstrip("/")
-    return p if p.is_file() else None
 
 
 def master_menu_text() -> str:
