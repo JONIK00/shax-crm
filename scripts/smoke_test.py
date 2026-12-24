@@ -62,6 +62,18 @@ def main():
         check("старт: короткая визитка (имя и адрес)", "У Шаха" in txt and "ул. Михайлова, 39" in txt)
         check("старт: без блока услуг и длинных абзацев", "Услуги:" not in txt and "напомним" not in txt.lower() and len(txt) < 200)
 
+        # бренд — «У Шаха», не барбершоп (как на сайте)
+        check(
+            "тексты бота без слова «барбершоп»",
+            all("арбершоп" not in s for s in (
+                tg.client_start_text(), tg.client_help_text(), tg.master_menu_text(),
+                tg.bot_description(), tg.bot_short_description(), tg.address_text(),
+                tg.prices_text([{"name": "Мужская стрижка", "price": 1000}]),
+                tg.status_text([]),
+            )),
+        )
+        check("описание бота синхронизировано с сайтом", "мужские стрижки" in tg.bot_description() and len(tg.bot_short_description()) <= 120)
+
         kb = tg._build_keyboard([[{"text": "Записаться", "url": "https://x/widget", "web_app": True}]])
         check("клавиатура: web_app-кнопка", kb == [[{"text": "Записаться", "web_app": {"url": "https://x/widget"}}]])
         check("клавиатура: обычная url-кнопка", tg._build_keyboard([[{"text": "a", "url": "https://b"}]]) == [[{"text": "a", "url": "https://b"}]])

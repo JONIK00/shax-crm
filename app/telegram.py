@@ -24,7 +24,7 @@ logger = logging.getLogger("shax.telegram")
 _BASE = "https://api.telegram.org"
 _bot_username_cache: dict[str, tuple[str, float]] = {}  # token -> (username, ts)
 
-# Карточка барбершопа для приветствия бота (синхронизирована с сайтом)
+# Карточка «У Шаха» для приветствия бота (синхронизирована с сайтом)
 SHOP = {
     "name": "У Шаха",
     "tagline": "Стрижки с характером.",
@@ -193,14 +193,11 @@ def set_bot_ui() -> dict:
     result["команды"] = _api_call("setMyCommands", {"commands": CLIENT_COMMANDS})
     result["описание бота"] = _api_call(
         "setMyDescription",
-        {"description": (
-            f"Барбершоп «{SHOP['name']}» — {SHOP['city']}, {SHOP['address']}. "
-            "Онлайн-запись и напоминания о визите. Нажмите «Записаться» в меню."
-        )},
+        {"description": bot_description()},
     )
     result["краткое описание"] = _api_call(
         "setMyShortDescription",
-        {"short_description": f"Онлайн-запись в барбершоп «{SHOP['name']}» и напоминания"},
+        {"short_description": bot_short_description()},
     )
     if base:
         result["кнопка «Записаться»"] = _api_call(
@@ -259,10 +256,23 @@ def master_reply_kb() -> list[list[dict]]:
 def client_start_text() -> str:
     """Короткое приветствие в /start (вся информация — по кнопкам)."""
     return (
-        f"<b>Барбершоп «{SHOP['name']}»</b> ✂️\n"
+        f"<b>«{SHOP['name']}»</b> ✂️\n"
         f"{SHOP['address']} · ежедневно {SHOP['hours']}\n\n"
         "Запишитесь — кнопка ниже 👇"
     )
+
+
+def bot_description() -> str:
+    """Описание бота в пустом чате — как мета-описание сайта."""
+    return (
+        f"{SHOP['name']} — мужские стрижки, оформление бороды, бритьё опасной бритвой. "
+        f"{SHOP['city']}, {SHOP['address']}. Запишись онлайн."
+    )
+
+
+def bot_short_description() -> str:
+    """Краткое описание бота в списке чатов (до 120 символов)."""
+    return "Мужские стрижки — онлайн-запись и напоминания"
 
 
 def book_buttons() -> list[list[dict]]:

@@ -124,7 +124,7 @@ PWA-файлы: `/manifest.webmanifest` (клиент), `/manifest-admin.webmani
 ```html
 <iframe src="https://ваш-домен/widget"
         style="width:100%;height:900px;border:0"
-        title="Онлайн-запись в барбершоп У Шаха"></iframe>
+        title="Онлайн-запись У Шаха"></iframe>
 ```
 
 Виджет открывается на весь контейнер; ссылка с предвыбранной услугой: `/widget?service_id=1`.

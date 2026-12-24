@@ -761,7 +761,7 @@ def _dispatch_command(db: Session, message: dict, text: str, chat_id) -> dict:
 
     if command == "/day" or text == KB_DAY:
         if not is_master:
-            send_message(chat_id, "Это команда мастера барбершопа.")
+            send_message(chat_id, "Это команда мастера.")
             return {"ok": True}
         base = settings_store.get_public_base_url()
         if not base:
@@ -777,7 +777,7 @@ def _dispatch_command(db: Session, message: dict, text: str, chat_id) -> dict:
 
     if text == KB_SUMMARY:
         if not is_master:
-            send_message(chat_id, "Это кнопка мастера барбершопа.")
+            send_message(chat_id, "Это кнопка мастера.")
             return {"ok": True}
         today = sch.today_msk()
         bookings = db.execute(
@@ -1415,7 +1415,7 @@ def admin_mini_auth(payload: MiniAuthIn, request: Request):
     master = settings_store.get_telegram_chat_id()
     logger.info("mini-auth: user=%r master=%r", (user or {}).get("id"), master)
     if not user or not master or str(user["id"]) != str(master):
-        raise HTTPException(status_code=403, detail="Это панель мастера барбершопа.")
+        raise HTTPException(status_code=403, detail="Это панель мастера.")
     response = JSONResponse({"ok": True})
     response.set_cookie(
         COOKIE_NAME, session_value(), httponly=True, samesite="lax", max_age=60 * 60 * 24 * 30
