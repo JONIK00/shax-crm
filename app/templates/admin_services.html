@@ -12,11 +12,13 @@
   <h1 class="mt-6 text-xl font-bold">Услуги и цены</h1>
   <p class="mt-1 text-xs text-neutral-400">
     Изменения сразу применяются к новым записям. Уже созданные записи сохраняют снимок услуг на момент записи.
-    Снятие галочки «активна» скрывает услугу из виджета, не удаляя её.
+    Снятие галочки «активна» скрывает услугу из виджета, не удаляя её. «Удалить» убирает услугу совсем —
+    существующие записи не затрагиваются.
   </p>
 
   <div class="mt-4 space-y-2">
     {% for s in services %}
+    <form id="svc-del-{{ s.id }}" method="post" action="/admin/services/{{ s.id }}/delete"></form>
     <form method="post" action="/admin/services/{{ s.id }}/edit"
           class="card grid gap-2 p-3 sm:grid-cols-[1fr_7rem_8rem_auto] sm:items-end">
       <label class="text-xs text-neutral-400">Название
@@ -28,12 +30,14 @@
       <label class="text-xs text-neutral-400">Цена, ₽
         <input type="number" name="price" value="{{ s.price }}" required min="0" step="50" class="inp">
       </label>
-      <div class="flex items-center gap-3 pb-1">
+      <div class="flex flex-wrap items-center gap-3 pb-1">
         <label class="flex items-center gap-1.5 text-xs text-neutral-300">
           <input type="checkbox" name="active" value="1" {% if s.active %}checked{% endif %} class="accent-amber-500">
           активна
         </label>
         <button class="btn">Сохранить</button>
+        <button type="submit" form="svc-del-{{ s.id }}" class="btn-rose" data-name="{{ s.name }}"
+                onclick="return confirm('Удалить услугу «' + this.dataset.name + '» полностью? Уже созданные записи не изменятся.')">Удалить</button>
       </div>
     </form>
     {% endfor %}

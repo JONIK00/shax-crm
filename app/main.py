@@ -1266,6 +1266,27 @@ def admin_service_edit(
     return _svc_redirect("Услуга сохранена")
 
 
+@app.post("/admin/services/{service_id}/delete")
+def admin_service_delete(
+    request: Request,
+    service_id: int,
+    db: Session = Depends(get_db),
+):
+    """Полное удаление услуги. Безопасно для записей: каждая хранит снимок
+    услуг (название/цена/длительность) на момент создания — записи, где
+    услуга уже выбрана, продолжают отображаться как раньше."""
+    if not is_admin(request):
+        return RedirectResponse("/admin", status_code=303)
+    service = db.get(Service, service_id)
+    if service is None:
+        return _svc_redirect("Услуга не найдена")
+    name = service.name
+    db.delete(service)
+    db.commit()
+    logger.info("Услуга удалена: id=%s name=%s", service_id, name)
+    return _svc_redirect(f"Услуга «{name}» удалена — существующие записи не затронуты")
+
+
 # ----------------------------------------------------------------------------
 # Админ-панель: уведомления (Telegram + Web Push)
 # ----------------------------------------------------------------------------

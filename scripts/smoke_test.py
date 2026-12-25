@@ -333,6 +333,24 @@ def main():
         d = c.get("/api/services").json()
         check("неактивная услуга скрыта из API", all(s["id"] != sid for s in d["services"]))
 
+        # удаление: снимок записи переживает удаление услуги
+        c.post(f"/admin/services/{sid}/edit", data={"name": "Тест-услуга 2", "duration_min": "20", "price": "150", "active": "1"})
+        r = c.post(
+            "/api/bookings",
+            json={"service_ids": [sid], "date": tm, "time": "13:00", "name": "Пётр Снимков", "phone": "+7 (999) 555-44-33", "consent": True},
+        )
+        dtok = r.json().get("token", "")
+        check("запись с тест-услугой создана", r.status_code == 200 and bool(dtok), r.text[:120])
+        r = c.post(f"/admin/services/{sid}/delete", follow_redirects=False)
+        check("удаление услуги 303", r.status_code == 303)
+        d = c.get("/api/services").json()
+        check("удалённая услуга исчезла из API", all(s["id"] != sid for s in d["services"]))
+        check("повторное удаление 303 (не найдена)", c.post(f"/admin/services/{sid}/delete", follow_redirects=False).status_code == 303)
+        if dtok:
+            bdel = c.get(f"/api/bookings/{dtok}").json().get("booking", {})
+            check("запись сохранила услугу после удаления (снимок)", bdel.get("services") == ["Тест-услуга 2"])
+            c.post(f"/api/bookings/{dtok}/cancel")
+
     # админка без куки
     anon = httpx.Client(base_url=BASE)
     r = anon.post(
@@ -342,6 +360,7 @@ def main():
     )
     check("без куки POST отклонён", r.status_code == 303)
     check("без куки услуги недоступны", anon.get("/admin/services", follow_redirects=False).status_code == 303)
+    check("без куки удаление отклонено", anon.post("/admin/services/1/delete", follow_redirects=False).status_code == 303)
 
     # ---------- 7. PWA: манифесты, service worker, иконки ----------
     r = c.get("/manifest.webmanifest")
